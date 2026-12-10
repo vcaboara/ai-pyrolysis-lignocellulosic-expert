@@ -1,12 +1,15 @@
 import argparse
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 ROOT = Path(__file__).resolve().parent
+LOGGER = logging.getLogger(__name__)
 # Bandit intentionally targets the shipped Python package and repo-support scripts.
 # Tests and generated data directories are excluded from the security baseline.
 BANDIT_SCAN_PATHS = [
@@ -27,8 +30,12 @@ PYTHON_FILES = [
 ]
 
 
-def run_step(label: str, command: list[str], report_results: list[dict[str, object]] | None = None) -> int:
-    print(f"\n=== {label} ===")
+def run_step(
+    label: str,
+    command: list[str],
+    report_results: list[dict[str, object]] | None = None,
+) -> int:
+    LOGGER.info("\n=== %s ===", label)
     if report_results is None:
         return_code = subprocess.run(command, cwd=str(ROOT)).returncode
     else:
@@ -40,7 +47,8 @@ def run_step(label: str, command: list[str], report_results: list[dict[str, obje
             stderr=subprocess.STDOUT,
         )
         output = completed.stdout or ""
-        print(output, end="" if output.endswith("\n") or not output else "\n")
+        if output:
+            LOGGER.info("%s", output.rstrip())
         report_results.append(
             {
                 "name": label,
@@ -51,8 +59,99 @@ def run_step(label: str, command: list[str], report_results: list[dict[str, obje
             }
         )
         return_code = completed.returncode
-    print(f"Exit code: {return_code}")
+    LOGGER.info("Exit code: %s", return_code)
     return return_code
+
+
+def _json_object(value: object, context: str) -> dict[str, object]:
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError(f"{context} must be a JSON object with string keys")
+    return cast(dict[str, object], value)
+
+
+def bandit_json_to_sarif(report: dict[str, object]) -> dict[str, object]:
+    raw_results = report.get("results", [])
+    if not isinstance(raw_results, list):
+        raise ValueError("Bandit report results must be a list")
+
+    severity_mapping = {
+        "HIGH": ("error", "8.0"),
+        "MEDIUM": ("warning", "6.0"),
+        "LOW": ("note", "3.0"),
+    }
+    rules: dict[str, dict[str, object]] = {}
+    sarif_results: list[dict[str, object]] = []
+
+    for index, raw_result in enumerate(raw_results):
+        result = _json_object(raw_result, f"Bandit result {index}")
+        rule_id = result.get("test_id")
+        if not isinstance(rule_id, str) or not rule_id:
+            raise ValueError(f"Bandit result {index} is missing a test_id")
+        test_name = result.get("test_name")
+        issue_text = result.get("issue_text")
+        filename = result.get("filename")
+        if not isinstance(test_name, str) or not isinstance(issue_text, str) or not isinstance(filename, str):
+            raise ValueError(f"Bandit result {index} is missing issue details")
+        severity = result.get("issue_severity")
+        level, security_severity = severity_mapping.get(
+            severity if isinstance(severity, str) else "",
+            ("warning", "5.0"),
+        )
+
+        rule: dict[str, object] = {
+            "id": rule_id,
+            "shortDescription": {"text": test_name},
+            "fullDescription": {"text": issue_text},
+            "properties": {"tags": ["security"], "security-severity": security_severity},
+        }
+        cwe = result.get("issue_cwe")
+        if isinstance(cwe, dict):
+            cwe_id = cwe.get("id")
+            cwe_link = cwe.get("link")
+            if isinstance(cwe_id, int) and not isinstance(cwe_id, bool):
+                rule["properties"] = {
+                    "tags": ["security", f"CWE-{cwe_id}"],
+                    "security-severity": security_severity,
+                }
+            if isinstance(cwe_link, str):
+                rule["helpUri"] = cwe_link
+        rules.setdefault(rule_id, rule)
+
+        physical_location: dict[str, object] = {
+            "artifactLocation": {"uri": Path(filename).as_posix()},
+        }
+        line_number = result.get("line_number")
+        if isinstance(line_number, int) and not isinstance(line_number, bool) and line_number > 0:
+            physical_location["region"] = {"startLine": line_number}
+        sarif_results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": issue_text},
+                "locations": [{"physicalLocation": physical_location}],
+                "properties": {
+                    "issue_severity": severity,
+                    "issue_confidence": result.get("issue_confidence"),
+                },
+            }
+        )
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Bandit",
+                        "informationUri": "https://bandit.readthedocs.io/",
+                        "rules": list(rules.values()),
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
 
 
 def add_common_parser(parser: argparse.ArgumentParser) -> None:
@@ -96,20 +195,60 @@ def run_format(check_only: bool = True, report_results: list[dict[str, object]] 
     return run_step("Black format check" if check_only else "Black auto-format", command, report_results)
 
 
-def run_lint(report_results: list[dict[str, object]] | None = None) -> int:
-    return run_step("Ruff lint", [sys.executable, "-m", "ruff", "check", *PYTHON_FILES], report_results)
+def run_lint(
+    report_results: list[dict[str, object]] | None = None,
+    report_dir: Path | None = None,
+) -> int:
+    command = [sys.executable, "-m", "ruff", "check"]
+    if report_dir is not None:
+        command.extend(["--output-format", "junit", "--output-file", str(report_dir / "ruff.xml")])
+    command.extend(PYTHON_FILES)
+    return run_step("Ruff lint", command, report_results)
 
 
-def run_mypy(report_results: list[dict[str, object]] | None = None) -> int:
-    return run_step("Mypy static analysis", [sys.executable, "-m", "mypy", *PYTHON_FILES], report_results)
+def run_mypy(
+    report_results: list[dict[str, object]] | None = None,
+    report_dir: Path | None = None,
+) -> int:
+    command = [sys.executable, "-m", "mypy"]
+    if report_dir is not None:
+        command.append(f"--junit-xml={report_dir / 'mypy.xml'}")
+    command.extend(PYTHON_FILES)
+    return run_step("Mypy static analysis", command, report_results)
 
 
-def run_security(report_results: list[dict[str, object]] | None = None) -> int:
+def run_security(
+    report_results: list[dict[str, object]] | None = None,
+    report_dir: Path | None = None,
+) -> int:
     command = [sys.executable, "-m", "bandit", "-c", "pyproject.toml", "-r", *BANDIT_SCAN_PATHS]
-    return run_step("Bandit security scan", command, report_results)
+    report_json: Path | None = None
+    report_sarif: Path | None = None
+    if report_dir is not None:
+        report_json = report_dir / "bandit.json"
+        report_sarif = report_dir / "bandit.sarif"
+        command.extend(["-f", "json", "-o", str(report_json)])
+    exit_code = run_step("Bandit security scan", command, report_results)
+    if report_json is not None and report_sarif is not None:
+        if report_json.is_file():
+            report = _json_object(json.loads(report_json.read_text(encoding="utf-8")), "Bandit report")
+            sarif = bandit_json_to_sarif(report)
+            report_sarif.write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
+        else:
+            message = "Bandit JSON report is missing; SARIF output was not generated."
+            LOGGER.error("%s", message)
+            exit_code = exit_code or 1
+            if report_results:
+                report_results[-1]["status"] = "failed"
+                report_results[-1]["exit_code"] = exit_code
+                report_results[-1]["output"] = f"{report_results[-1]['output']}\n{message}".strip()
+    return exit_code
 
 
-def run_deps_audit(report_results: list[dict[str, object]] | None = None) -> int:
+def run_deps_audit(
+    report_results: list[dict[str, object]] | None = None,
+    report_dir: Path | None = None,
+) -> int:
     command = [
         sys.executable,
         "-m",
@@ -120,13 +259,24 @@ def run_deps_audit(report_results: list[dict[str, object]] | None = None) -> int
         "--progress-spinner",
         "off",
     ]
+    if report_dir is not None:
+        command.extend(["--format", "json", "--output", str(report_dir / "pip-audit.json")])
     return run_step("Dependency vulnerability scan (pip-audit)", command, report_results)
 
 
-def run_tests(report_results: list[dict[str, object]] | None = None) -> int:
+def run_tests(
+    report_results: list[dict[str, object]] | None = None,
+    report_dir: Path | None = None,
+) -> int:
+    if report_dir is None:
+        command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
+    else:
+        junit_dir = report_dir / "junit"
+        junit_dir.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, "-m", "xmlrunner", "discover", "-s", "tests", "-v", "-o", str(junit_dir)]
     return run_step(
         "Unit tests",
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+        command,
         report_results,
     )
 
@@ -146,7 +296,7 @@ def compose_command(*args: str) -> list[str]:
 def run_compose_check(report_results: list[dict[str, object]] | None = None) -> int:
     docker_path = shutil.which("docker")
     if not docker_path:
-        print("\nDocker CLI not found; skipping compose validation.")
+        LOGGER.warning("Docker CLI not found; skipping compose validation.")
         return 0
     return run_step("Compose validation", compose_command("config"), report_results)
 
@@ -154,7 +304,7 @@ def run_compose_check(report_results: list[dict[str, object]] | None = None) -> 
 def run_image_scan(report_results: list[dict[str, object]] | None = None) -> int:
     docker_path = shutil.which("docker")
     if not docker_path:
-        print("\nDocker CLI not found; skipping image scan.")
+        LOGGER.warning("Docker CLI not found; skipping image scan.")
         return 0
     return run_step(
         "Container image security scan (grype)",
@@ -194,6 +344,9 @@ def write_ci_report(report_dir: Path, results: list[dict[str, object]]) -> None:
 
 def main_for_tests(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.report_dir is not None:
+        args.report_dir.mkdir(parents=True, exist_ok=True)
+    report_options = {"report_dir": args.report_dir} if args.report_dir is not None else {}
     report_results: list[dict[str, object]] | None = [] if args.report_dir else None
     first_failure = 0
 
@@ -223,17 +376,17 @@ def main_for_tests(argv: list[str] | None = None) -> int:
     )
 
     if run_all or args.tests:
-        exit_code = run_check(run_tests)
+        exit_code = run_check(run_tests, **report_options)
         if exit_code != 0 and report_results is None:
             return exit_code
 
     if run_all or args.security:
-        exit_code = run_check(run_security)
+        exit_code = run_check(run_security, **report_options)
         if exit_code != 0 and report_results is None:
             return exit_code
 
     if run_all or args.deps_audit:
-        exit_code = run_check(run_deps_audit)
+        exit_code = run_check(run_deps_audit, **report_options)
         if exit_code != 0 and report_results is None:
             return exit_code
 
@@ -258,12 +411,12 @@ def main_for_tests(argv: list[str] | None = None) -> int:
             return exit_code
 
     if run_all or args.lint:
-        exit_code = run_check(run_lint)
+        exit_code = run_check(run_lint, **report_options)
         if exit_code != 0 and report_results is None:
             return exit_code
 
     if run_all or args.mypy:
-        exit_code = run_check(run_mypy)
+        exit_code = run_check(run_mypy, **report_options)
         if exit_code != 0 and report_results is None:
             return exit_code
 
@@ -279,6 +432,7 @@ def main_for_tests(argv: list[str] | None = None) -> int:
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     return main_for_tests()
 
 

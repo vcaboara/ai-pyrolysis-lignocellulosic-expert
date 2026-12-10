@@ -146,6 +146,7 @@ Set the compose file once in the shell and then run the CI services normally:
 ```powershell
 $env:COMPOSE_FILE = "docker/docker-compose.yml"
 $env:COMPOSE_PROFILES = "ci"
+$env:CI_RESULTS_DIR = (Join-Path $PWD "results\ci")
 docker compose build ci runtime
 docker compose up --abort-on-container-exit --exit-code-from ci --no-build ci
 $ciContainer = docker compose ps --all --quiet ci
@@ -162,6 +163,7 @@ docker compose --profile ci down --rmi local --volumes --remove-orphans
 
 The `ci` service mounts your working tree into the container so checks that rely on Git metadata (such as `privacy_guard.py`) run against a real repository. The `grype` service scans the built `ai-pyrolysis-ligno:runtime` image for HIGH and CRITICAL vulnerabilities.
 The builder writes build-check reports under `/ci-results/build`; the runtime privacy check writes under `/ci-results/privacy`. Copy them from the stopped `ci` container before running `docker compose down`. `docker cp` works with stopped containers.
+The workflow publishes unit tests and Ruff/mypy diagnostics as GitHub Checks, and uploads Bandit and Grype SARIF findings to Code Scanning. The `ci-check-results` artifact also contains JUnit/XML and JSON reports, including pip-audit output. GitHub restricts write tokens for fork pull requests, so those runs retain the downloadable artifact but skip publishing checks and SARIF.
 
 ### Run only selected checks
 
@@ -298,7 +300,7 @@ python run_local_ci.py --all
 
 This surfaces the same kinds of issues that GitHub Actions will catch before a PR is merged.
 
-If a CI check fails, inspect the per-check output in the job summary or download the `ci-check-results` artifact. The checks run after the image build so they can write these reports to the mounted results directory. To fix formatting locally, run:
+If a CI check fails, inspect its GitHub Check, the per-check output in the job summary, or download the `ci-check-results` artifact. Security findings from Bandit and Grype appear in Code Scanning when the workflow has permission to upload them. The checks run during the image build, and the workflow copies reports from the stopped container. To fix formatting locally, run:
 
 ```powershell
 python run_local_ci.py --fix-format
