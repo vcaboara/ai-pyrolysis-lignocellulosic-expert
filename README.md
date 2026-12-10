@@ -148,6 +148,9 @@ $env:COMPOSE_FILE = "docker/docker-compose.yml"
 $env:COMPOSE_PROFILES = "ci"
 docker compose build ci runtime
 docker compose up --abort-on-container-exit --exit-code-from ci --no-build ci
+$ciContainer = docker compose ps --all --quiet ci
+New-Item -ItemType Directory -Force results\ci | Out-Null
+docker cp "${ciContainer}:/ci-results/." results\ci
 docker compose up --abort-on-container-exit --exit-code-from grype --no-build grype
 ```
 
@@ -158,6 +161,7 @@ docker compose --profile ci down --rmi local --volumes --remove-orphans
 ```
 
 The `ci` service mounts your working tree into the container so checks that rely on Git metadata (such as `privacy_guard.py`) run against a real repository. The `grype` service scans the built `ai-pyrolysis-ligno:runtime` image for HIGH and CRITICAL vulnerabilities.
+The builder writes build-check reports under `/ci-results/build`; the runtime privacy check writes under `/ci-results/privacy`. Copy them from the stopped `ci` container before running `docker compose down`. `docker cp` works with stopped containers.
 
 ### Run only selected checks
 
@@ -294,7 +298,7 @@ python run_local_ci.py --all
 
 This surfaces the same kinds of issues that GitHub Actions will catch before a PR is merged.
 
-If the Docker build fails during the Black formatting check, that is expected behavior: the builder stage runs `python run_local_ci.py --tests --security --deps-audit --format --lint --mypy`, and Black is part of that gate. Fix the files it reports, or run:
+If a CI check fails, inspect the per-check output in the job summary or download the `ci-check-results` artifact. The checks run after the image build so they can write these reports to the mounted results directory. To fix formatting locally, run:
 
 ```powershell
 python run_local_ci.py --fix-format

@@ -31,13 +31,85 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Build CI and runtime container image, run tests + security + deps-audit + style + typing (compose)
+      - name: Prepare CI report directory
+        env:
+          CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
+        run: mkdir -p "$CI_RESULTS_DIR"
+
+      - name: Build CI and runtime container images \
+          run tests + security (Bandit) + deps-audit (pip-audit) + style/lint (black, ruff) \
+          + typing (mypy) using docker compose
         run: |
           docker compose --profile ci build ci runtime
 
-      - name: Run privacy check (compose)
+      - name: Run privacy check in CI container
         run: |
           docker compose --profile ci up --abort-on-container-exit --exit-code-from ci --no-build ci
+
+      - name: Copy CI reports from stopped container
+        if: always()
+        env:
+          CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
+        run: |
+          container_id="$(docker compose --profile ci ps --all --quiet ci)"
+          if [ -z "$container_id" ]; then
+            echo "::error::CI container is unavailable; no reports can be copied."
+            exit 1
+          fi
+          docker cp "$container_id:/ci-results/." "$CI_RESULTS_DIR/"
+
+      - name: Fail if any reported check failed
+        env:
+          CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
+        run: |
+          python3 - "$CI_RESULTS_DIR" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          results_dir = Path(sys.argv[1])
+          failed = []
+          for phase in ("build", "privacy"):
+              report_path = results_dir / phase / "ci-results.json"
+              if not report_path.is_file():
+                  print(f"Missing CI report: {report_path}", file=sys.stderr)
+                  sys.exit(1)
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              for check in report["checks"]:
+                  if check["status"] != "passed":
+                      failed.append((phase, check["name"], check["exit_code"]))
+
+          if failed:
+              for phase, name, exit_code in failed:
+                  print(f"FAILED ({phase}): {name} (exit {exit_code})")
+              sys.exit(1)
+          print("All reported CI checks passed.")
+          PY
+
+      - name: Add CI check report to job summary
+        if: always()
+        env:
+          CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
+        run: |
+          report_found=false
+          for phase in build privacy; do
+            report="$CI_RESULTS_DIR/$phase/ci-results.md"
+            if [ -f "$report" ]; then
+              cat "$report" >> "$GITHUB_STEP_SUMMARY"
+              report_found=true
+            fi
+          done
+          if [ "$report_found" = false ]; then
+            echo "CI check report was not generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload CI check results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-check-results
+          path: ${{ runner.temp }}/ci-results/
+          if-no-files-found: warn
 
       - name: Run Grype runtime image scan (compose)
         run: |

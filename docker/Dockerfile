@@ -57,12 +57,14 @@ COPY scripts ./scripts
 COPY tests ./tests
 COPY utils ./utils
 
-# Build-time quality gates (no bind mount required)
-# Keep privacy out of build: privacy scan should run against mounted host workspace at container runtime.
-RUN /usr/local/bin/python run_local_ci.py --tests --security --deps-audit --format --lint --mypy
+# Preserve gate results in the builder image so CI can extract them after the image is built.
+# The workflow evaluates these reports after extraction and fails on any reported check failure.
+RUN /usr/local/bin/python run_local_ci.py \
+    --tests --security --deps-audit --format --lint --mypy \
+    --report-dir /ci-results/build --defer-failure
 
-# Runtime gate for mounted workspace (when target=builder in Compose)
-CMD ["/usr/local/bin/python", "run_local_ci.py", "--privacy"]
+# Runtime gate scans the mounted host workspace and writes a separate report.
+CMD ["/usr/local/bin/python", "run_local_ci.py", "--privacy", "--report-dir", "/ci-results/privacy", "--defer-failure"]
 
 # ============================================================================
 # STAGE 2: Runtime (python:3.15-slim)
