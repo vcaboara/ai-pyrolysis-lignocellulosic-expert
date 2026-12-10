@@ -3,4 +3,5 @@ ruff==0.17.6
 mypy==2.4.1
 bandit[toml]==1.9.4
 pip-audit==2.10.1
+unittest-xml-reporting==4.0.0
 types-requests==2.33.0.20261030

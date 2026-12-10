@@ -29,9 +29,11 @@ services:
       - "ai-pyrolysis-ligno:runtime"
       - "--fail-on=high"
       - "--only-fixed"
-      - "--output=table"
+      - "--output=sarif"
+      - "--file=/ci-results/grype.sarif"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${CI_RESULTS_DIR:-../ci-results}:/ci-results
     profiles:
       - ci
 

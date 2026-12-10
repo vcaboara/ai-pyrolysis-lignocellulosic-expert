@@ -11,6 +11,11 @@ on:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      security-events: write
     env:
       COMPOSE_FILE: docker/docker-compose.yml
 
@@ -37,8 +42,9 @@ jobs:
         run: mkdir -p "$CI_RESULTS_DIR"
 
       - name: Build CI and runtime container images \
-          run tests + security (Bandit) + deps-audit (pip-audit) + style/lint (black, ruff) \
+          run tests + security (Bandit, SAST) + deps-audit (pip-audit) + style/lint (black, ruff) \
           + typing (mypy) using docker compose
+        id: build
         run: |
           docker compose --profile ci build ci runtime
 
@@ -47,6 +53,7 @@ jobs:
           docker compose --profile ci up --abort-on-container-exit --exit-code-from ci --no-build ci
 
       - name: Copy CI reports from stopped container
+        id: copy-reports
         if: always()
         env:
           CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
@@ -57,6 +64,27 @@ jobs:
             exit 1
           fi
           docker cp "$container_id:/ci-results/." "$CI_RESULTS_DIR/"
+          if [ -f "$CI_RESULTS_DIR/build/bandit.sarif" ]; then
+            echo "bandit_sarif=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish unit test results
+        if: ${{ always() && steps.copy-reports.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: dorny/test-reporter@v3
+        with:
+          name: Python unit tests
+          path: ${{ runner.temp }}/ci-results/build/junit/*.xml
+          reporter: python-xunit
+          fail-on-empty: false
+
+      - name: Publish lint and type diagnostics
+        if: ${{ always() && steps.copy-reports.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: dorny/test-reporter@v3
+        with:
+          name: Ruff and mypy diagnostics
+          path: ${{ runner.temp }}/ci-results/build/ruff.xml,${{ runner.temp }}/ci-results/build/mypy.xml
+          reporter: java-junit
+          fail-on-empty: false
 
       - name: Fail if any reported check failed
         env:
@@ -64,15 +92,18 @@ jobs:
         run: |
           python3 - "$CI_RESULTS_DIR" <<'PY'
           import json
+          import logging
           import sys
           from pathlib import Path
 
+          logging.basicConfig(level=logging.INFO, format="%(message)s")
+          logger = logging.getLogger("ci-report")
           results_dir = Path(sys.argv[1])
           failed = []
           for phase in ("build", "privacy"):
               report_path = results_dir / phase / "ci-results.json"
               if not report_path.is_file():
-                  print(f"Missing CI report: {report_path}", file=sys.stderr)
+                  logger.error("Missing CI report: %s", report_path)
                   sys.exit(1)
               report = json.loads(report_path.read_text(encoding="utf-8"))
               for check in report["checks"]:
@@ -81,9 +112,9 @@ jobs:
 
           if failed:
               for phase, name, exit_code in failed:
-                  print(f"FAILED ({phase}): {name} (exit {exit_code})")
+                  logger.error("FAILED (%s): %s (exit %s)", phase, name, exit_code)
               sys.exit(1)
-          print("All reported CI checks passed.")
+          logger.info("All reported CI checks passed.")
           PY
 
       - name: Add CI check report to job summary
@@ -103,6 +134,34 @@ jobs:
             echo "CI check report was not generated." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Run Grype runtime image scan (compose)
+        id: grype
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        env:
+          CI_RESULTS_DIR: ${{ runner.temp }}/ci-results
+        run: |
+          set +e
+          docker compose --profile ci up --abort-on-container-exit --exit-code-from grype --no-build grype
+          exit_code=$?
+          if [ -s "$CI_RESULTS_DIR/grype.sarif" ]; then
+            echo "sarif_available=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$exit_code"
+
+      - name: Upload Bandit findings to Code Scanning
+        if: ${{ always() && steps.copy-reports.outputs.bandit_sarif == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/ci-results/build/bandit.sarif
+          category: bandit
+
+      - name: Upload Grype findings to Code Scanning
+        if: ${{ always() && steps.grype.outputs.sarif_available == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/ci-results/grype.sarif
+          category: grype
+
       - name: Upload CI check results
         if: always()
         uses: actions/upload-artifact@v7
@@ -110,10 +169,6 @@ jobs:
           name: ci-check-results
           path: ${{ runner.temp }}/ci-results/
           if-no-files-found: warn
-
-      - name: Run Grype runtime image scan (compose)
-        run: |
-          docker compose --profile ci up --abort-on-container-exit --exit-code-from grype --no-build grype
 
       - name: Cleanup compose resources
         if: always()

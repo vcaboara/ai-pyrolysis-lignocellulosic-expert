@@ -21,22 +21,85 @@ class RunLocalCiReportTests(unittest.TestCase):
 
         with (
             mock.patch.object(run_local_ci.subprocess, "run", return_value=completed),
-            mock.patch("builtins.print"),
+            self.assertLogs(run_local_ci.LOGGER, level="INFO") as logs,
         ):
             exit_code = run_local_ci.run_step("Example check", ["check"], results)
 
         self.assertEqual(exit_code, 1)
         self.assertEqual(results[0]["status"], "failed")
         self.assertEqual(results[0]["output"], "failure detail\n")
+        self.assertIn("failure detail", "\n".join(logs.output))
+
+    def test_run_tests_writes_junit_xml_when_report_dir_is_set(self):
+        with tempfile.TemporaryDirectory() as report_dir:
+            with mock.patch.object(run_local_ci, "run_step", return_value=0) as run_step:
+                exit_code = run_local_ci.run_tests(report_dir=Path(report_dir))
+
+        self.assertEqual(exit_code, 0)
+        command = run_step.call_args.args[1]
+        self.assertIn("xmlrunner", command)
+        self.assertIn("-o", command)
+        self.assertTrue(any(argument.endswith("junit") for argument in command))
+
+    def test_bandit_json_is_converted_to_sarif_with_location_and_severity(self):
+        sarif = run_local_ci.bandit_json_to_sarif(
+            {
+                "results": [
+                    {
+                        "test_id": "B307",
+                        "test_name": "Use of eval",
+                        "issue_text": "Use of possibly insecure function.",
+                        "issue_severity": "HIGH",
+                        "issue_confidence": "MEDIUM",
+                        "filename": "scripts/example.py",
+                        "line_number": 12,
+                        "issue_cwe": {"id": 95, "link": "https://cwe.mitre.org/data/definitions/95.html"},
+                    }
+                ]
+            }
+        )
+
+        run = sarif["runs"][0]
+        result = run["results"][0]
+        rule = run["tool"]["driver"]["rules"][0]
+        self.assertEqual(result["ruleId"], "B307")
+        self.assertEqual(result["level"], "error")
+        self.assertEqual(result["locations"][0]["physicalLocation"]["region"]["startLine"], 12)
+        self.assertEqual(rule["properties"]["security-severity"], "8.0")
+        self.assertEqual(rule["helpUri"], "https://cwe.mitre.org/data/definitions/95.html")
+
+    def test_bandit_json_with_no_findings_is_valid_sarif(self):
+        sarif = run_local_ci.bandit_json_to_sarif({"results": []})
+
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertEqual(sarif["runs"][0]["tool"]["driver"]["rules"], [])
+        self.assertEqual(sarif["runs"][0]["results"], [])
+
+    def test_missing_bandit_json_report_fails_the_check(self):
+        results: list[dict[str, object]] = []
+        completed = run_local_ci.subprocess.CompletedProcess(args=["bandit"], returncode=0, stdout="")
+
+        with tempfile.TemporaryDirectory() as report_dir:
+            with (
+                mock.patch.object(run_local_ci.subprocess, "run", return_value=completed),
+                self.assertLogs(run_local_ci.LOGGER, level="ERROR"),
+            ):
+                exit_code = run_local_ci.run_security(results, Path(report_dir))
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(results[0]["status"], "failed")
+        self.assertIn("JSON report is missing", str(results[0]["output"]))
 
     def test_report_mode_continues_after_a_failed_check(self):
-        def fake_run_tests(report_results):
+        def fake_run_tests(report_results, report_dir=None):
+            self.assertIsNotNone(report_dir)
             report_results.append(
                 {"name": "Unit tests", "command": ["tests"], "exit_code": 1, "status": "failed", "output": "failure"}
             )
             return 1
 
-        def fake_run_security(report_results):
+        def fake_run_security(report_results, report_dir=None):
+            self.assertIsNotNone(report_dir)
             report_results.append(
                 {"name": "Bandit", "command": ["bandit"], "exit_code": 0, "status": "passed", "output": ""}
             )
@@ -58,7 +121,8 @@ class RunLocalCiReportTests(unittest.TestCase):
         self.assertIn("Unit tests output", summary)
 
     def test_deferred_failure_is_recorded_but_returns_success(self):
-        def fake_run_tests(report_results):
+        def fake_run_tests(report_results, report_dir=None):
+            self.assertIsNotNone(report_dir)
             report_results.append(
                 {"name": "Unit tests", "command": ["tests"], "exit_code": 1, "status": "failed", "output": "failure"}
             )
