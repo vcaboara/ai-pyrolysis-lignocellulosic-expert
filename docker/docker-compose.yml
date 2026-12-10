@@ -7,8 +7,6 @@ services:
       dockerfile: docker/Dockerfile
       target: builder
     working_dir: /workspace
-    # Uses builder CMD to run privacy scan on mounted host workspace.
-    # Other quality gates run during Docker image build in Dockerfile.
     volumes:
       - ..:/workspace
     profiles:
