@@ -31,7 +31,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Build CI and runtime container image, run tests + security + deps-audit + style + typing (compose)
+      - name: Build CI and runtime container image, \
+          run tests + security (Bandit) + deps-audit (pip-audit) + style/lint (black, ruff) \
+          + typing (mypy) using docker compose
         run: |
           docker compose --profile ci build ci runtime
 
