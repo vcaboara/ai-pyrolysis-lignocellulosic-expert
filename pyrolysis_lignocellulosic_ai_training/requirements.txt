@@ -1,4 +1,4 @@
-selenium==4.54.0
+selenium==4.55.0
 webdriver-manager==4.1.2
 pywinauto==0.6.9
 pyautogui==0.9.54
@@ -9,7 +9,7 @@ msgpack==1.2.4
 
 numpy==2.5.5
 scipy==1.18.1
-scikit-learn==1.9.1
+scikit-learn==1.10.0
 joblib==1.6.0
 gast==0.7.0
 pythran==0.19.0
