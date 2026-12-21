@@ -1,6 +1,6 @@
 black==26.12.0
-ruff==0.17.7
-mypy==2.4.1
+ruff==0.17.8
+mypy==2.5.0
 bandit[toml]==1.9.4
 pip-audit==2.10.1
 unittest-xml-reporting==4.0.0
