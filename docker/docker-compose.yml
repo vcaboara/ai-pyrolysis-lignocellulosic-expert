@@ -24,7 +24,7 @@ services:
     # Note: This service builds but doesn't run; used for image scanning below
 
   grype:
-    image: anchore/grype:v0.124.0-nonroot
+    image: anchore/grype:v0.124.0
     command:
       - "ai-pyrolysis-ligno:runtime"
       - "--fail-on=high"
