@@ -1,21 +1,27 @@
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 import requests
 
+from pyrolysis_lignocellulosic_ai_training import local_rag as rag
 from pyrolysis_lignocellulosic_ai_training.local_rag import (
     ChunkRecord,
     _chunk_records_from_rows,
+    _is_ip_query,
+    _is_repo_query,
     _source_type_for_path,
     answer_mode,
     build_context,
     build_index,
     call_ollama,
     fallback_answer,
+    feasibility_mode,
     load_corpora,
     load_index,
     retrieve,
@@ -169,6 +175,53 @@ class LocalRagHelperTests(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual({item[1].source_url for item in hits}, {"https://same-source"})
 
+    def test_retrieve_keeps_source_filter_during_feasibility_patent_boost(self):
+        records = [
+            ChunkRecord(f"p{i}", "patent", f"patent://{i}", "Pyrolysis patent", "Novelty prior art claims.")
+            for i in range(2)
+        ] + [
+            ChunkRecord(f"r{i}", "repo", f"repo://{i}", "Pyrolysis repo", "Lignocellulosic implementation notes.")
+            for i in range(4)
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index_dir = Path(tmpdir) / "index"
+            build_index(records, index_dir)
+            vectorizer, matrix, _ = load_index(index_dir)
+            hits = retrieve(
+                query="assess novelty for lignocellulosic pyrolysis",
+                vectorizer=vectorizer,
+                matrix=matrix,
+                records=records,
+                top_k=4,
+                external_boost=0.0,
+                dedupe_sources=True,
+                mode="feasibility",
+                source_filter="repo",
+            )
+
+        self.assertEqual(len(hits), 4)
+        self.assertTrue(all(record.source_type == "repo" for _, record in hits))
+
+    def test_retrieve_rejects_non_positive_top_k_and_ignores_blank_queries(self):
+        records = [ChunkRecord("1", "repo", "repo://1", "Pyrolysis", "Biomass conversion notes.")]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index_dir = Path(tmpdir) / "index"
+            build_index(records, index_dir)
+            vectorizer, matrix, _ = load_index(index_dir)
+
+            for top_k in (0, -1):
+                with self.subTest(top_k=top_k), self.assertRaisesRegex(ValueError, "top_k"):
+                    retrieve("pyrolysis", vectorizer, matrix, records, top_k, 0.0, True, "answer", "all")
+
+            self.assertEqual(retrieve("  \t ", vectorizer, matrix, records, 1, 0.0, True, "answer", "all"), [])
+
+    def test_query_intent_heuristics_match_words_not_substrings(self):
+        self.assertFalse(_is_ip_query("shipping biomass"))
+        self.assertTrue(_is_ip_query("IP prior art"))
+        self.assertFalse(_is_repo_query("encode biomass"))
+        self.assertTrue(_is_repo_query("repository code"))
+
     def test_build_context_and_answer_fallback_include_citations(self):
         hits = [(0.9, ChunkRecord("1", "patent", "https://a", "Patent title", "A long pyrolysis description."))]
 
@@ -191,6 +244,39 @@ class LocalRagHelperTests(unittest.TestCase):
         )
         self.assertIn("Most relevant evidence:", response)
         self.assertIn("Citations:", response)
+
+    def test_feasibility_mode_uses_structured_citation_backed_fallback(self):
+        hits = [(0.9, ChunkRecord("1", "patent", "https://a", "Patent title", "A long pyrolysis description."))]
+        context, refs = build_context(hits)
+
+        response = feasibility_mode(
+            question="Assess the process",
+            context=context,
+            refs=refs,
+            model="dummy",
+            use_llm=False,
+            hits=hits,
+        )
+
+        self.assertIn("## Facts", response)
+        self.assertIn("A long pyrolysis description. [S1]", response)
+        self.assertIn("## Assumptions", response)
+        self.assertIn("## Unknowns", response)
+        self.assertIn("## Recommended Next Validation Steps", response)
+        self.assertIn("https://a", response)
+
+    def test_call_ollama_parses_successful_response(self):
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"response": "  Local answer  "}
+
+        with mock.patch(
+            "pyrolysis_lignocellulosic_ai_training.local_rag.requests.post",
+            return_value=response,
+        ) as post:
+            result = call_ollama("prompt", "test-model")
+
+        self.assertEqual(result, "Local answer")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "test-model")
 
     def test_call_ollama_logs_http_error_and_uses_long_inference_timeout(self):
         response = mock.Mock(
@@ -226,6 +312,53 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertIsNone(result)
         self.assertIn("read timed out", captured.output[0])
+
+    def test_parse_args_rejects_non_positive_top_k(self):
+        stderr = io.StringIO()
+        with (
+            mock.patch("sys.argv", ["local_rag.py", "--top-k", "0"]),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            rag.parse_args()
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("greater than zero", stderr.getvalue())
+
+    def test_main_rebuilds_incomplete_index_before_querying(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            corpus_path = root / "repo_chunks.jsonl"
+            corpus_path.write_text(
+                json.dumps(
+                    {
+                        "id": "repo-1",
+                        "url": "repo://notes",
+                        "title": "Pyrolysis notes",
+                        "text": "Lignocellulosic biomass pyrolysis produces biochar.",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            index_dir = root / "index"
+            index_dir.mkdir()
+            (index_dir / "vectorizer.joblib").write_bytes(b"incomplete")
+            stdout = io.StringIO()
+            with (
+                mock.patch(
+                    "sys.argv",
+                    ["local_rag.py", "--index-dir", str(index_dir), "--question", "biomass pyrolysis", "--no-llm"],
+                ),
+                mock.patch.object(rag, "DEFAULT_CORPORA", [corpus_path]),
+                redirect_stdout(stdout),
+            ):
+                rag.main()
+
+            _, _, records = load_index(index_dir)
+
+        self.assertEqual([record.chunk_id for record in records], ["repo-1"])
+        self.assertIn("Lignocellulosic biomass pyrolysis produces biochar.", stdout.getvalue())
 
 
 ROOT = Path(__file__).resolve().parents[1]
