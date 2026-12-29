@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -52,8 +54,10 @@ class DockerOllamaHelpTests(unittest.TestCase):
         args = parser.parse_args(["status"])
         self.assertEqual(args.command, "status")
 
-        with self.assertRaises(SystemExit):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit):
             parser.parse_args(["not-a-command"])
+        self.assertIn("invalid choice: 'not-a-command'", stderr.getvalue())
 
     def test_main_routes_pull_command(self):
         with mock.patch.object(docker_ollama, "action_pull", return_value=0) as pull_mock:

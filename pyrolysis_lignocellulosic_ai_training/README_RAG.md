@@ -131,6 +131,24 @@ docker compose exec ollama ollama pull llama3.1:8b
 
 # quick health check
 docker compose exec ollama ollama list
+
+# verify the model can generate a response
+docker compose exec ollama ollama run llama3.1:8b "Reply with OK only."
+```
+
+The first pull downloads several gigabytes, and the first generation may take a
+few minutes while Ollama loads the model. Later requests are usually faster.
+Models are stored in the `ollama_data` Docker volume, so they remain available
+after the container restarts.
+
+Once the model is available, run a question from the repository root. The
+Python process runs on the host and connects to Ollama through the published
+`localhost:11434` port:
+
+```powershell
+python -m pyrolysis_lignocellulosic_ai_training.local_rag `
+  --question "What are the key process considerations for lignocellulosic pyrolysis?" `
+  --mode answer
 ```
 
 Optional browser UI:

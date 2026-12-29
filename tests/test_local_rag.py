@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import requests
+
 from pyrolysis_lignocellulosic_ai_training.local_rag import (
     ChunkRecord,
     _chunk_records_from_rows,
@@ -12,6 +14,7 @@ from pyrolysis_lignocellulosic_ai_training.local_rag import (
     answer_mode,
     build_context,
     build_index,
+    call_ollama,
     fallback_answer,
     load_corpora,
     load_index,
@@ -188,6 +191,41 @@ class LocalRagHelperTests(unittest.TestCase):
         )
         self.assertIn("Most relevant evidence:", response)
         self.assertIn("Citations:", response)
+
+    def test_call_ollama_logs_http_error_and_uses_long_inference_timeout(self):
+        response = mock.Mock(
+            status_code=404,
+            text="model 'llama3.1:8b' not found",
+        )
+
+        with mock.patch(
+            "pyrolysis_lignocellulosic_ai_training.local_rag.requests.post",
+            return_value=response,
+        ) as post:
+            with self.assertLogs(
+                "pyrolysis_lignocellulosic_ai_training.local_rag",
+                level="WARNING",
+            ) as captured:
+                result = call_ollama("prompt", "llama3.1:8b")
+
+        self.assertIsNone(result)
+        self.assertIn("HTTP 404", captured.output[0])
+        self.assertIn("model 'llama3.1:8b' not found", captured.output[0])
+        self.assertEqual(post.call_args.kwargs["timeout"], 300)
+
+    def test_call_ollama_logs_request_exceptions(self):
+        with mock.patch(
+            "pyrolysis_lignocellulosic_ai_training.local_rag.requests.post",
+            side_effect=requests.Timeout("read timed out"),
+        ):
+            with self.assertLogs(
+                "pyrolysis_lignocellulosic_ai_training.local_rag",
+                level="WARNING",
+            ) as captured:
+                result = call_ollama("prompt", "llama3.1:8b")
+
+        self.assertIsNone(result)
+        self.assertIn("read timed out", captured.output[0])
 
 
 ROOT = Path(__file__).resolve().parents[1]

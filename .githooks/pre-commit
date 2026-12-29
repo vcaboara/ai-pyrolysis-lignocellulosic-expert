@@ -1,7 +1,17 @@
 #!/usr/bin/env sh
-py scripts/privacy_guard.py
+
+if [ -x "venv/Scripts/python.exe" ]; then
+  PYTHON="venv/Scripts/python.exe"
+elif [ -x "venv/bin/python" ]; then
+  PYTHON="venv/bin/python"
+else
+  echo "Repository venv not found. Create it and install requirements-dev.txt before committing." >&2
+  exit 1
+fi
+
+"$PYTHON" scripts/privacy_guard.py
 RESULT=$?
 if [ $RESULT -ne 0 ]; then
   exit $RESULT
 fi
-py run_local_ci.py --tests --privacy
+"$PYTHON" run_local_ci.py --tests --privacy --format
