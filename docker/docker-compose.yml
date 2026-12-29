@@ -24,7 +24,7 @@ services:
     # Note: This service builds but doesn't run; used for image scanning below
 
   grype:
-    image: anchore/grype:v0.122.0
+    image: anchore/grype:v0.124.0
     command:
       - "ai-pyrolysis-ligno:runtime"
       - "--fail-on=high"
@@ -38,7 +38,7 @@ services:
       - ci
 
   ollama:
-    image: ollama/ollama:0.3.12
+    image: ollama/ollama:0.40.26
     container_name: ollama
     restart: unless-stopped
     ports:

@@ -21,6 +21,8 @@ DEFAULT_CORPORA = [
 
 @dataclass
 class ChunkRecord:
+    """Represent a searchable chunk of source content."""
+
     chunk_id: str
     source_type: str
     source_url: str
