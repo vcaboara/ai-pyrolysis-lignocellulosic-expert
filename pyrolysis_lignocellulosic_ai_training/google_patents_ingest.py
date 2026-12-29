@@ -19,13 +19,29 @@ PATENT_CODE_RE = re.compile(r"\b(?:US|WO|EP|CN|JP|KR|CA|RU|AU)\d{5,12}[A-Z]?\d?\
 
 
 def normalize_whitespace(text: str) -> str:
-    """Normalize whitespace by collapsing consecutive spaces into one and trimming."""
+    """Collapse whitespace runs and trim leading and trailing whitespace.
+
+    Args:
+        text: Text whose whitespace should be normalized.
+
+    Returns:
+        The normalized text.
+    """
     text = WHITESPACE_RE.sub(" ", text)
     return text.strip()
 
 
 def collapse_repeated_token_spans(text: str, min_span_tokens: int = 10, max_span_tokens: int = 60) -> str:
-    """Collapse repeated token spans so repetitive patent text doesn't dominate the corpus."""
+    """Collapse consecutive repetitions of token spans.
+
+    Args:
+        text: Text to scan for repeated token sequences.
+        min_span_tokens: Shortest repeated span, in tokens, to consider.
+        max_span_tokens: Longest repeated span, in tokens, to consider.
+
+    Returns:
+        Text with each detected repeated run replaced by one copy of its span.
+    """
     tokens = text.split()
     if len(tokens) < min_span_tokens * 2:
         return text
@@ -63,7 +79,14 @@ def collapse_repeated_token_spans(text: str, min_span_tokens: int = 10, max_span
 
 
 def dedupe_consecutive_sentences(text: str) -> str:
-    """Remove consecutive duplicate sentences from the text."""
+    """Remove adjacent duplicate sentences, comparing them case-insensitively.
+
+    Args:
+        text: Text containing sentences separated by whitespace after punctuation.
+
+    Returns:
+        Text with consecutive duplicate sentences removed.
+    """
     parts = SENTENCE_SPLIT_RE.split(text)
     cleaned: list[str] = []
     prev_norm = ""
@@ -80,7 +103,14 @@ def dedupe_consecutive_sentences(text: str) -> str:
 
 
 def clean_patent_text(text: str) -> str:
-    """Apply the patent-text cleanup steps used to normalize and dedupe text."""
+    """Normalize whitespace and remove repeated spans and adjacent sentences.
+
+    Args:
+        text: Raw patent text to clean.
+
+    Returns:
+        Cleaned patent text.
+    """
     text = normalize_whitespace(text)
     text = collapse_repeated_token_spans(text)
     text = dedupe_consecutive_sentences(text)
@@ -88,7 +118,26 @@ def clean_patent_text(text: str) -> str:
 
 
 def chunk_text(text: str, max_chars: int = 2200, overlap: int = 220) -> list[str]:
-    """Split text into chunks of at most max_chars, with optional overlap between chunks."""
+    """Split text into bounded chunks with a character overlap between chunks.
+
+    Args:
+        text: Text to split.
+        max_chars: Maximum number of characters in each chunk; must be positive.
+        overlap: Number of characters shared by adjacent chunks; must be
+            non-negative and less than ``max_chars``.
+
+    Returns:
+        Text chunks no longer than ``max_chars``.
+
+    Raises:
+        ValueError: If ``max_chars`` is not positive or ``overlap`` is outside
+            the range ``0 <= overlap < max_chars``.
+    """
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    if overlap < 0 or overlap >= max_chars:
+        raise ValueError("overlap must be between 0 and max_chars - 1")
+
     if len(text) <= max_chars:
         return [text]
     chunks = []
@@ -103,7 +152,14 @@ def chunk_text(text: str, max_chars: int = 2200, overlap: int = 220) -> list[str
 
 
 def extract_patent_codes(text: str) -> list[str]:
-    """Extract codes from common granted or published patent formats."""
+    """Extract distinct patent publication and grant codes in encounter order.
+
+    Args:
+        text: Text to search for supported country-code and number patterns.
+
+    Returns:
+        Unique matching patent codes in the order they first appear.
+    """
     seen = set()
     out = []
     for m in PATENT_CODE_RE.findall(text):
@@ -114,7 +170,15 @@ def extract_patent_codes(text: str) -> list[str]:
 
 
 def query_to_download_url(query_url: str) -> str:
-    """Mirrors the Download link seen on Google Patents query pages."""
+    """Build the Google Patents query-download endpoint URL.
+
+    Args:
+        query_url: Google Patents query page URL. Its query string is encoded
+            into the download endpoint's ``url`` parameter.
+
+    Returns:
+        The corresponding Google Patents download URL.
+    """
     encoded = quote(query_url.split("?", 1)[1] if "?" in query_url else "", safe="")
     return f"https://patents.google.com/xhr/query?url={encoded}&exp=&download=true"
 
@@ -166,7 +230,15 @@ def fetch_query_page(session: requests.Session, url: str, timeout: int) -> dict:
 
 
 def get_meta_content(soup: BeautifulSoup, meta_name: str) -> str:
-    """Return a normalized meta-tag content value, or an empty string if missing."""
+    """Return trimmed content from a named meta tag.
+
+    Args:
+        soup: Parsed HTML document to search.
+        meta_name: Value of the meta tag's ``name`` attribute.
+
+    Returns:
+        The trimmed content value, or an empty string if no string value exists.
+    """
     tag = soup.find("meta", attrs={"name": meta_name})
     if not isinstance(tag, Tag):
         return ""
@@ -185,6 +257,9 @@ def fetch_patent_detail(session: requests.Session, patent_code: str, timeout: in
 
     Returns:
         A dictionary containing the patent code, URL, title, and full text, or None if the request fails.
+
+    Notes:
+        A non-200 response or a requests exception returns ``None``.
     """
     detail_url = f"https://patents.google.com/patent/{patent_code}/en"
     try:
@@ -216,7 +291,20 @@ def fetch_patent_detail(session: requests.Session, patent_code: str, timeout: in
 
 
 def main() -> None:
-    """Main entry point for the Google Patents ingestion script."""
+    """Parse CLI options and write query, patent, chunk, and summary files.
+
+    Command-line options:
+        ``--out-dir`` selects the output directory (default: ``patents_corpus``).
+        ``--timeout`` sets the request timeout in seconds (default: ``30``).
+        ``--delay`` sets the delay between requests in seconds (default: ``0.2``).
+        ``--max-patents`` limits detail fetches (default: ``80``).
+        Repeat ``--patent-code`` to fetch codes directly instead of running queries.
+        Repeat ``--query-url`` to supply query pages (defaults to
+        ``DEFAULT_QUERY_URLS`` when no patent codes are supplied).
+
+    Returns:
+        ``None``. Prints the output directory when ingestion completes.
+    """
     parser = argparse.ArgumentParser(description="Ingest Google Patents prior art into a local corpus.")
     parser.add_argument("--out-dir", default="patents_corpus", help="Output directory")
     parser.add_argument("--timeout", type=int, default=30)
