@@ -29,6 +29,11 @@ pyrolysis_lignocellulosic_ai_training/private_site_builder.py
 # Security scan results and Docker build artifacts
 results/
 
+# CI results
+ci-results/
+
+trivy.json
+
 # Local Configurations
 .env
 **/.env
