@@ -18,6 +18,8 @@ from repo_ingest import build_repo_corpus
 
 @dataclass
 class SessionConfig:
+    """Hold the active retrieval and response settings for one shell session."""
+
     mode: str = "answer"
     top_k: int = 8
     model: str = "llama3.1:8b"
@@ -28,7 +30,20 @@ class SessionConfig:
 
 
 def ensure_index(index_dir: Path, corpus_paths: list[Path]) -> None:
-    if (index_dir / "vectorizer.joblib").exists():
+    """Create the search index when its required artifacts are missing.
+
+    Args:
+        index_dir: Directory where the index artifacts are stored.
+        corpus_paths: JSONL corpora used to rebuild a missing or incomplete index.
+
+    Returns:
+        None. A complete existing index is left unchanged.
+
+    Raises:
+        SystemExit: If rebuilding is required but no corpus records are available.
+    """
+    required_artifacts = ("vectorizer.joblib", "matrix.joblib", "records.json")
+    if all((index_dir / artifact).is_file() for artifact in required_artifacts):
         return
     records = load_corpora(corpus_paths)
     if not records:
@@ -37,6 +52,15 @@ def ensure_index(index_dir: Path, corpus_paths: list[Path]) -> None:
 
 
 def rebuild_index(index_dir: Path, corpus_paths: list[Path]) -> str:
+    """Rebuild the persisted search index from the configured corpora.
+
+    Args:
+        index_dir: Directory where the rebuilt index artifacts should be stored.
+        corpus_paths: JSONL corpora to load into the index.
+
+    Returns:
+        A status message describing the rebuild or the absence of corpus records.
+    """
     records = load_corpora(corpus_paths)
     if not records:
         return "No corpus records found."
@@ -45,6 +69,16 @@ def rebuild_index(index_dir: Path, corpus_paths: list[Path]) -> str:
 
 
 def run_query(question: str, cfg: SessionConfig, index_dir: Path) -> str:
+    """Retrieve relevant sources and generate an answer in the configured mode.
+
+    Args:
+        question: User question to search for in the indexed corpora.
+        cfg: Active response and retrieval settings.
+        index_dir: Directory containing the persisted search index.
+
+    Returns:
+        The generated or extractive answer, including citations when available.
+    """
     vectorizer, matrix, records = load_index(index_dir)
     hits = retrieve(
         question,
@@ -80,6 +114,7 @@ def run_query(question: str, cfg: SessionConfig, index_dir: Path) -> str:
 
 
 def print_help() -> None:
+    """Print the available interactive shell commands."""
     print("Commands:")
     print("  /help                         Show this help")
     print("  /show                         Show active session settings")
@@ -97,6 +132,12 @@ def print_help() -> None:
 
 
 def show_config(cfg: SessionConfig, index_dir: Path) -> None:
+    """Print the active session settings and index location.
+
+    Args:
+        cfg: Current retrieval and response settings.
+        index_dir: Directory containing the persisted search index.
+    """
     print("Session settings:")
     print(f"- mode: {cfg.mode}")
     print(f"- top_k: {cfg.top_k}")
@@ -109,6 +150,11 @@ def show_config(cfg: SessionConfig, index_dir: Path) -> None:
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse command-line options used to initialize the interactive shell.
+
+    Returns:
+        Parsed CLI options for index, repository sync, and response settings.
+    """
     parser = argparse.ArgumentParser(description="Interactive shell for local RAG + Ollama")
     parser.add_argument("--index-dir", default=str(DEFAULT_INDEX_DIR), help="Index directory")
     parser.add_argument("--repo-root", default="..", help="Repository root for /repo-sync")
@@ -126,6 +172,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """Initialize the index and process interactive questions and commands.
+
+    Returns:
+        None. The shell exits on ``/quit``, end-of-input, or keyboard interrupt.
+    """
     args = parse_args()
     script_dir = Path(__file__).resolve().parent
     index_dir = Path(args.index_dir)

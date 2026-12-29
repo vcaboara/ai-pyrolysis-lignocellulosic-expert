@@ -20,6 +20,7 @@ PYTHON_FILES = [
     "run_local_ci.py",
     "utils/docker_ollama.py",
     "tests/test_docker_ollama.py",
+    "tests/test_interactive_shell.py",
     "tests/test_local_rag.py",
     "tests/test_run_local_ci.py",
     "pyrolysis_lignocellulosic_ai_training/interactive_shell.py",

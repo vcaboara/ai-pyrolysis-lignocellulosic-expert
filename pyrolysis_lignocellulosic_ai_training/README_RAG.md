@@ -110,6 +110,8 @@ In-shell commands:
 - `/model llama3.1:8b`
 - `/filter all|external|patent|repo`
 - `/topk 10`
+- `/boost 0.25` (adjust external-source ranking)
+- `/dedupe on|off` (toggle duplicate source URL filtering)
 - `/llm on|off`
 - `/reindex`
 - `/repo-sync` (rebuild repo corpus then rebuild index)
