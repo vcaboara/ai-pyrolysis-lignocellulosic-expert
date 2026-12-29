@@ -9,6 +9,7 @@ from local_rag import (
     build_context,
     build_index,
     feasibility_mode,
+    index_artifacts_exist,
     load_corpora,
     load_index,
     retrieve,
@@ -42,8 +43,7 @@ def ensure_index(index_dir: Path, corpus_paths: list[Path]) -> None:
     Raises:
         SystemExit: If rebuilding is required but no corpus records are available.
     """
-    required_artifacts = ("vectorizer.joblib", "matrix.joblib", "records.json")
-    if all((index_dir / artifact).is_file() for artifact in required_artifacts):
+    if index_artifacts_exist(index_dir):
         return
     records = load_corpora(corpus_paths)
     if not records:

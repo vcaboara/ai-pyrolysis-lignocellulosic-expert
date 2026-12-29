@@ -19,6 +19,7 @@ DEFAULT_CORPORA = [
     BASE_DIR / "patents_corpus/patent_chunks.jsonl",
     BASE_DIR / "repo_corpus/repo_chunks.jsonl",
 ]
+INDEX_ARTIFACTS = ("vectorizer.joblib", "matrix.joblib", "records.json")
 
 
 @dataclass
@@ -216,6 +217,18 @@ def load_index(index_dir: Path) -> tuple[TfidfVectorizer, Any, list[ChunkRecord]
     return vectorizer, matrix, records
 
 
+def index_artifacts_exist(index_dir: Path) -> bool:
+    """Return whether all files required to load an index exist.
+
+    Args:
+        index_dir: Directory expected to contain the persisted index artifacts.
+
+    Returns:
+        True when every required index artifact is a file; otherwise False.
+    """
+    return all((index_dir / artifact).is_file() for artifact in INDEX_ARTIFACTS)
+
+
 def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"[a-zA-Z][a-zA-Z0-9_-]{2,}", text.lower()))
 
@@ -234,15 +247,13 @@ def _rrf(rank: int, k: int = 60) -> float:
 
 
 def _is_ip_query(query: str) -> bool:
-    q = query.lower()
     needles = ["ip", "patent", "prior art", "novelty", "claim chart", "diligence"]
-    return any(n in q for n in needles)
+    return any(re.search(rf"\b{re.escape(needle)}\b", query, re.IGNORECASE) for needle in needles)
 
 
 def _is_repo_query(query: str) -> bool:
-    q = query.lower()
     needles = ["repo", "repository", "code", "script", "function", "local_rag", "rebuild index"]
-    return any(n in q for n in needles)
+    return any(re.search(rf"\b{re.escape(needle)}\b", query, re.IGNORECASE) for needle in needles)
 
 
 def retrieve(
@@ -272,6 +283,11 @@ def retrieve(
     Returns:
         A list of (score, ChunkRecord) pairs sorted from most relevant to least relevant.
     """
+    if top_k <= 0:
+        raise ValueError("top_k must be greater than zero")
+    if not query.strip():
+        return []
+
     qv = vectorizer.transform([query])
     cosine_scores = cosine_similarity(qv, matrix)[0]
 
@@ -322,7 +338,7 @@ def retrieve(
         if len(selected) >= top_k:
             break
 
-    if ip_like_query and top_k >= 4:
+    if ip_like_query and top_k >= 4 and source_filter in {"all", "patent"}:
         current_patent = sum(1 for i in selected if records[i].source_type == "patent")
         min_patent = max(2, top_k // 3)
         if current_patent < min_patent:
@@ -588,6 +604,27 @@ def feasibility_mode(
     return "\n".join(out)
 
 
+def _positive_int(value: str) -> int:
+    """Parse an argparse value that must be a positive integer.
+
+    Args:
+        value: String value provided for a positive-integer CLI option.
+
+    Returns:
+        The parsed positive integer.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not a positive integer.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for the local RAG workflow.
 
@@ -602,7 +639,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--index-dir", default=str(DEFAULT_INDEX_DIR), help="Index directory")
     parser.add_argument("--question", help="Question for answer or feasibility mode")
     parser.add_argument("--mode", choices=["answer", "feasibility"], default="answer")
-    parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--top-k", type=_positive_int, default=8)
     parser.add_argument("--model", default="llama3.1:8b", help="Ollama model name")
     parser.add_argument("--no-llm", action="store_true", help="Disable LLM generation and use extractive fallback")
     parser.add_argument(
@@ -654,7 +691,7 @@ def main() -> None:
         print(f"Index built with {len(records)} chunks at {index_dir.resolve()}")
 
     if args.question:
-        if not (index_dir / "vectorizer.joblib").exists():
+        if not index_artifacts_exist(index_dir):
             records = load_corpora(corpus_paths)
             if not records:
                 raise SystemExit("No corpus records found. Cannot build index.")
