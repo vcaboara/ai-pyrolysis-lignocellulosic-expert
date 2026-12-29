@@ -1,5 +1,7 @@
 import argparse
 import json
+import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -16,6 +18,7 @@ DEFAULT_QUERY_URLS = [
 WHITESPACE_RE = re.compile(r"\s+")
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 PATENT_CODE_RE = re.compile(r"\b(?:US|WO|EP|CN|JP|KR|CA|RU|AU)\d{5,12}[A-Z]?\d?\b")
+LOGGER = logging.getLogger(__name__)
 
 
 def normalize_whitespace(text: str) -> str:
@@ -194,8 +197,12 @@ def fetch_query_page(session: requests.Session, url: str, timeout: int) -> dict:
     Returns:
         A dictionary containing the query URL, download URL, top patent codes, query text excerpt, and CSV snapshot.
     """
-    resp = session.get(url, timeout=timeout)
-    resp.raise_for_status()
+    try:
+        resp = session.get(url, timeout=timeout)
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        LOGGER.warning("Failed to fetch Google Patents query page %s: %s", url, exc)
+        raise
     html = resp.text
     soup = BeautifulSoup(html, "html.parser")
 
@@ -212,9 +219,18 @@ def fetch_query_page(session: requests.Session, url: str, timeout: int) -> dict:
     csv_text = ""
     try:
         csv_resp = session.get(download_url, timeout=timeout)
-        if csv_resp.status_code == 200 and "text" in csv_resp.headers.get("Content-Type", ""):
+        content_type = csv_resp.headers.get("Content-Type", "")
+        if csv_resp.status_code == 200 and "text" in content_type:
             csv_text = csv_resp.text
-    except requests.RequestException:
+        else:
+            LOGGER.warning(
+                "Google Patents CSV download returned HTTP %s with Content-Type %r for %s",
+                csv_resp.status_code,
+                content_type,
+                download_url,
+            )
+    except requests.RequestException as exc:
+        LOGGER.warning("Failed to download Google Patents CSV %s: %s", download_url, exc)
         csv_text = ""
 
     if not text:
@@ -265,6 +281,11 @@ def fetch_patent_detail(session: requests.Session, patent_code: str, timeout: in
     try:
         resp = session.get(detail_url, timeout=timeout)
         if resp.status_code != 200:
+            LOGGER.warning(
+                "Google Patents detail request for %s returned HTTP %s",
+                detail_url,
+                resp.status_code,
+            )
             return None
         soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -286,8 +307,72 @@ def fetch_patent_detail(session: requests.Session, patent_code: str, timeout: in
             "title": title,
             "text": full_text,
         }
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        LOGGER.warning("Failed to fetch Google Patents detail %s: %s", detail_url, exc)
         return None
+
+
+def positive_int(value: str) -> int:
+    """Parse an integer greater than zero for an argparse option.
+
+    Args:
+        value: Command-line value to parse.
+
+    Returns:
+        The parsed positive integer.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not a positive integer.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def non_negative_int(value: str) -> int:
+    """Parse a non-negative integer for an argparse option.
+
+    Args:
+        value: Command-line value to parse.
+
+    Returns:
+        The parsed non-negative integer.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not a non-negative integer.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return parsed
+
+
+def non_negative_float(value: str) -> float:
+    """Parse a finite, non-negative float for an argparse option.
+
+    Args:
+        value: Command-line value to parse.
+
+    Returns:
+        The parsed finite, non-negative float.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is negative or not finite.
+    """
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("must be finite and non-negative")
+    return parsed
 
 
 def main() -> None:
@@ -295,9 +380,11 @@ def main() -> None:
 
     Command-line options:
         ``--out-dir`` selects the output directory (default: ``patents_corpus``).
-        ``--timeout`` sets the request timeout in seconds (default: ``30``).
-        ``--delay`` sets the delay between requests in seconds (default: ``0.2``).
-        ``--max-patents`` limits detail fetches (default: ``80``).
+        ``--timeout`` sets the positive request timeout in seconds (default: ``30``).
+        ``--delay`` sets the finite, non-negative delay between requests
+        (default: ``0.2``).
+        ``--max-patents`` sets the non-negative limit for detail fetches
+        (default: ``80``).
         Repeat ``--patent-code`` to fetch codes directly instead of running queries.
         Repeat ``--query-url`` to supply query pages (defaults to
         ``DEFAULT_QUERY_URLS`` when no patent codes are supplied).
@@ -307,9 +394,14 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description="Ingest Google Patents prior art into a local corpus.")
     parser.add_argument("--out-dir", default="patents_corpus", help="Output directory")
-    parser.add_argument("--timeout", type=int, default=30)
-    parser.add_argument("--delay", type=float, default=0.2)
-    parser.add_argument("--max-patents", type=int, default=80, help="Max patent detail pages to fetch")
+    parser.add_argument("--timeout", type=positive_int, default=30, help="Positive HTTP timeout in seconds")
+    parser.add_argument("--delay", type=non_negative_float, default=0.2, help="Finite, non-negative delay in seconds")
+    parser.add_argument(
+        "--max-patents",
+        type=non_negative_int,
+        default=80,
+        help="Non-negative maximum number of patent detail pages to fetch",
+    )
     parser.add_argument(
         "--patent-code",
         action="append",
@@ -357,10 +449,13 @@ def main() -> None:
     dedup_codes = dedup_codes[: args.max_patents]
 
     patent_pages = []
+    detail_failures = 0
     for code in dedup_codes:
         row = fetch_patent_detail(session, code, args.timeout)
         if row:
             patent_pages.append(row)
+        else:
+            detail_failures += 1
         time.sleep(args.delay)
 
     chunks: list[dict[str, object]] = []
@@ -392,6 +487,7 @@ def main() -> None:
         f"- Query pages ingested: {len(query_results)}",
         f"- Unique patent codes identified: {len(dedup_codes)}",
         f"- Patent detail pages captured: {len(patent_pages)}",
+        f"- Patent detail pages failed: {detail_failures}",
         f"- Chunks generated: {len(chunks)}",
         "",
         "## Query sources",
@@ -407,8 +503,19 @@ def main() -> None:
         summary.append(f"- {code}")
 
     (out_dir / "README.md").write_text("\n".join(summary), encoding="utf-8")
+    LOGGER.info(
+        "Ingestion complete: query pages=%d, unique patent codes=%d, details fetched=%d, "
+        "details failed=%d, chunks=%d, output=%s",
+        len(query_results),
+        len(dedup_codes),
+        len(patent_pages),
+        detail_failures,
+        len(chunks),
+        out_dir.resolve(),
+    )
     print(f"Done. Saved prior-art corpus to {out_dir.resolve()}")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     main()

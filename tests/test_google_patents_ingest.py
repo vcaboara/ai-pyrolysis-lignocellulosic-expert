@@ -3,7 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -113,6 +113,29 @@ class GooglePatentsIngestTests(unittest.TestCase):
             (result["download_url"],),
         )
 
+    def test_fetch_query_page_logs_csv_request_failure_and_keeps_page_data(self):
+        query_url = "https://patents.google.com/?q=pyrolysis"
+        html = "<html><body>US1234567B2 Pyrolysis results</body></html>"
+        session = mock.Mock()
+        session.get.side_effect = [response(html), requests.Timeout("CSV timed out")]
+
+        with self.assertLogs(ingest.__name__, level="WARNING") as captured:
+            result = ingest.fetch_query_page(session, query_url, timeout=2)
+
+        self.assertEqual(result["top_patent_codes"], ["US1234567B2"])
+        self.assertEqual(result["csv_snapshot"], "")
+        self.assertIn("CSV timed out", captured.output[0])
+
+    def test_fetch_query_page_logs_and_reraises_page_request_failure(self):
+        session = mock.Mock()
+        session.get.side_effect = requests.Timeout("query timed out")
+
+        with self.assertLogs(ingest.__name__, level="WARNING") as captured:
+            with self.assertRaises(requests.Timeout):
+                ingest.fetch_query_page(session, "https://patents.google.com/?q=test", timeout=2)
+
+        self.assertIn("query timed out", captured.output[0])
+
     def test_get_meta_content_returns_trimmed_content_or_empty_string(self):
         soup = BeautifulSoup(
             '<meta name="DC.title" content="  Example title  ">',
@@ -155,8 +178,35 @@ class GooglePatentsIngestTests(unittest.TestCase):
             requests.Timeout("request timed out"),
         ]
 
-        self.assertIsNone(ingest.fetch_patent_detail(session, "US1234567B2", timeout=1))
-        self.assertIsNone(ingest.fetch_patent_detail(session, "US1234567B2", timeout=1))
+        with self.assertLogs(ingest.__name__, level="WARNING") as captured:
+            self.assertIsNone(ingest.fetch_patent_detail(session, "US1234567B2", timeout=1))
+            self.assertIsNone(ingest.fetch_patent_detail(session, "US1234567B2", timeout=1))
+
+        self.assertIn("HTTP 404", captured.output[0])
+        self.assertIn("request timed out", captured.output[1])
+
+    def test_main_rejects_invalid_timing_and_count_arguments(self):
+        invalid_arguments = [
+            ("--timeout", "0", "greater than zero"),
+            ("--timeout", "-1", "greater than zero"),
+            ("--max-patents", "-1", "non-negative"),
+            ("--delay", "-0.1", "non-negative"),
+            ("--delay", "nan", "finite"),
+            ("--delay", "inf", "finite"),
+        ]
+
+        for option, value, message in invalid_arguments:
+            with self.subTest(option=option, value=value):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(sys, "argv", ["google_patents_ingest.py", option, value]),
+                    redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    ingest.main()
+
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
 
     def test_main_manual_code_mode_deduplicates_and_writes_corpus_files(self):
         body = " ".join(f"token{i}" for i in range(700))
@@ -237,6 +287,35 @@ class GooglePatentsIngestTests(unittest.TestCase):
         self.assertEqual(query_results[0]["top_patent_codes"], ["US1234567B2"])
         self.assertEqual(query_results[0]["csv_snapshot"], "patent,title\n")
         self.assertEqual(session.get.call_count, 3)
+
+    def test_main_summarizes_failed_patent_detail_fetches(self):
+        session = mock.Mock()
+        session.headers = {}
+        session.get.return_value = response("Not found", status_code=404)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            args = [
+                "google_patents_ingest.py",
+                "--out-dir",
+                temp_dir,
+                "--patent-code",
+                "US1234567B2",
+                "--delay",
+                "0",
+            ]
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(ingest.requests, "Session", return_value=session),
+                mock.patch.object(ingest.time, "sleep"),
+                redirect_stdout(io.StringIO()),
+                self.assertLogs(ingest.__name__, level="WARNING") as captured,
+            ):
+                ingest.main()
+
+            summary = (Path(temp_dir) / "README.md").read_text(encoding="utf-8")
+
+        self.assertIn("HTTP 404", captured.output[0])
+        self.assertIn("- Patent detail pages failed: 1", summary)
 
 
 if __name__ == "__main__":
