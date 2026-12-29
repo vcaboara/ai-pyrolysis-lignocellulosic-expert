@@ -89,5 +89,5 @@ COPY --from=builder /workspace /workspace
 
 # Switch to non-root user for runtime
 USER app
-# Runtime CMD (minimal - just runs the app)
-CMD ["/usr/local/bin/python", "run_local_ci.py"]
+# Runtime CMD displays the local RAG CLI help by default
+CMD ["/usr/local/bin/python", "-m", "pyrolysis_lignocellulosic_ai_training.local_rag", "--help"]
