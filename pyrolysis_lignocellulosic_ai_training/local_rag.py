@@ -20,6 +20,8 @@ DEFAULT_CORPORA = [
     BASE_DIR / "repo_corpus/repo_chunks.jsonl",
 ]
 INDEX_ARTIFACTS = ("vectorizer.joblib", "matrix.joblib", "records.json")
+IP_QUERY_RE = re.compile(r"\b(?:ip|patent|prior art|novelty|claim chart|diligence)\b", re.IGNORECASE)
+REPO_QUERY_RE = re.compile(r"\b(?:repo|repository|code|script|function|local_rag|rebuild index)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -247,13 +249,11 @@ def _rrf(rank: int, k: int = 60) -> float:
 
 
 def _is_ip_query(query: str) -> bool:
-    needles = ["ip", "patent", "prior art", "novelty", "claim chart", "diligence"]
-    return any(re.search(rf"\b{re.escape(needle)}\b", query, re.IGNORECASE) for needle in needles)
+    return IP_QUERY_RE.search(query) is not None
 
 
 def _is_repo_query(query: str) -> bool:
-    needles = ["repo", "repository", "code", "script", "function", "local_rag", "rebuild index"]
-    return any(re.search(rf"\b{re.escape(needle)}\b", query, re.IGNORECASE) for needle in needles)
+    return REPO_QUERY_RE.search(query) is not None
 
 
 def retrieve(
