@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+LOGGER = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_INDEX_DIR = BASE_DIR / ".rag_index"
 DEFAULT_CORPORA = [
@@ -382,7 +384,7 @@ def build_context(hits: list[tuple[float, ChunkRecord]]) -> tuple[str, list[dict
     return "\n\n".join(lines), refs
 
 
-def call_ollama(prompt: str, model: str, timeout_sec: int = 120) -> str | None:
+def call_ollama(prompt: str, model: str, timeout_sec: int = 300) -> str | None:
     """Send a prompt to the local Ollama server and return its text response.
 
     Args:
@@ -403,10 +405,17 @@ def call_ollama(prompt: str, model: str, timeout_sec: int = 120) -> str | None:
     try:
         resp = requests.post(url, json=payload, timeout=timeout_sec)
         if resp.status_code != 200:
+            LOGGER.warning(
+                "Ollama returned HTTP %s for model %s: %s",
+                resp.status_code,
+                model,
+                resp.text.strip() or "no error details",
+            )
             return None
         body = resp.json()
         return body.get("response", "").strip()
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        LOGGER.warning("Ollama request for model %s failed: %s", model, exc)
         return None
 
 
