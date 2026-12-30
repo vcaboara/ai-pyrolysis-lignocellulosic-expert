@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import joblib
 import requests
@@ -25,6 +26,7 @@ else:
 LOGGER = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_INDEX_DIR = BASE_DIR / ".rag_index"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_CORPORA = [
     BASE_DIR / "patents_corpus/patent_chunks.jsonl",
     BASE_DIR / "repo_corpus/repo_chunks.jsonl",
@@ -410,18 +412,31 @@ def build_context(hits: list[tuple[float, ChunkRecord]]) -> tuple[str, list[dict
     return "\n\n".join(lines), refs
 
 
-def call_ollama(prompt: str, model: str, timeout_sec: int = 300) -> str | None:
-    """Send a prompt to the local Ollama server and return its text response.
+def _normalize_ollama_url(value: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise argparse.ArgumentTypeError("must be an HTTP(S) base URL")
+    return value.rstrip("/")
+
+
+def call_ollama(
+    prompt: str,
+    model: str,
+    timeout_sec: int = 300,
+    base_url: str = DEFAULT_OLLAMA_URL,
+) -> str | None:
+    """Send a prompt to an Ollama server and return its text response.
 
     Args:
         prompt: Prompt text to send to the local model.
         model: Ollama model name to use.
         timeout_sec: HTTP timeout for the request.
+        base_url: Base URL of the Ollama server.
 
     Returns:
         The generated text from Ollama, or None if the request fails or the model is unavailable.
     """
-    url = "http://localhost:11434/api/generate"
+    url = f"{base_url.rstrip('/')}/api/generate"
     payload = {
         "model": model,
         "prompt": prompt,
@@ -471,7 +486,7 @@ def fallback_answer(question: str, refs: list[dict[str, str]], hits: list[tuple[
         A plain-text answer built from the top retrieved evidence and cited source references.
     """
     lines = [
-        "No local LLM response was available, so this is an extractive answer from retrieved sources.",
+        "No Ollama response was available, so this is an extractive answer from retrieved sources.",
         "",
         f"Question: {question}",
         "",
@@ -494,6 +509,7 @@ def answer_mode(
     model: str,
     use_llm: bool,
     hits: list[tuple[float, ChunkRecord]],
+    ollama_url: str = DEFAULT_OLLAMA_URL,
 ) -> str:
     """Answer a question using retrieved evidence and source tags.
 
@@ -502,8 +518,9 @@ def answer_mode(
         context: Concatenated evidence text built from selected hits.
         refs: Citation metadata associated with each evidence entry.
         model: Ollama model name to use when LLM generation is enabled.
-        use_llm: Whether to call the local Ollama model.
+        use_llm: Whether to call the configured Ollama model.
         hits: The ranked retrieval results used as fallback evidence.
+        ollama_url: Base URL of the Ollama server.
 
     Returns:
         A generated answer string with source citations, or a fallback answer if the model is unavailable.
@@ -519,7 +536,7 @@ def answer_mode(
     )
 
     if use_llm:
-        llm_text = call_ollama(prompt, model=model)
+        llm_text = call_ollama(prompt, model=model, base_url=ollama_url)
         if llm_text:
             return llm_text + _source_map_block(refs)
 
@@ -533,6 +550,7 @@ def feasibility_mode(
     model: str,
     use_llm: bool,
     hits: list[tuple[float, ChunkRecord]],
+    ollama_url: str = DEFAULT_OLLAMA_URL,
 ) -> str:
     """Generate a structured feasibility assessment from retrieved evidence.
 
@@ -541,8 +559,9 @@ def feasibility_mode(
         context: Evidence text assembled from the top retrieved sources.
         refs: Citation metadata for the sources in context.
         model: Ollama model name to use when LLM generation is enabled.
-        use_llm: Whether to call the local Ollama model.
+        use_llm: Whether to call the configured Ollama model.
         hits: Ranked retrieval results used for fallback content.
+        ollama_url: Base URL of the Ollama server.
 
     Returns:
         A markdown-style feasibility review containing facts, assumptions, unknowns, signals, and next steps.
@@ -561,7 +580,7 @@ def feasibility_mode(
     )
 
     if use_llm:
-        llm_text = call_ollama(prompt, model=model)
+        llm_text = call_ollama(prompt, model=model, base_url=ollama_url)
         if llm_text:
             return llm_text + _source_map_block(refs)
 
@@ -614,22 +633,33 @@ def feasibility_mode(
     return "\n".join(out)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(remote_mode: bool = False) -> argparse.Namespace:
     """Parse command-line arguments for the local RAG workflow.
 
     Args:
-        None. Input is taken from sys.argv.
+        remote_mode: Require an explicit Ollama URL when remote generation is requested.
 
     Returns:
         An argparse namespace containing all CLI options and values.
     """
-    parser = argparse.ArgumentParser(description="Local RAG for pyrolysis and lignocellulosic expert review.")
+    description = (
+        "Remote Ollama RAG client with local retrieval."
+        if remote_mode
+        else "Local RAG for pyrolysis and lignocellulosic expert review."
+    )
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--build-index", action="store_true", help="Build or rebuild the local vector index")
     parser.add_argument("--index-dir", default=str(DEFAULT_INDEX_DIR), help="Index directory")
     parser.add_argument("--question", help="Question for answer or feasibility mode")
     parser.add_argument("--mode", choices=["answer", "feasibility"], default="answer")
     parser.add_argument("--top-k", type=_positive_int, default=8)
     parser.add_argument("--model", default="llama3.1:8b", help="Ollama model name")
+    parser.add_argument(
+        "--ollama-url",
+        type=_normalize_ollama_url,
+        default=None if remote_mode else DEFAULT_OLLAMA_URL,
+        help="Ollama server base URL (required for remote generation)",
+    )
     parser.add_argument("--no-llm", action="store_true", help="Disable LLM generation and use extractive fallback")
     parser.add_argument(
         "--external-boost",
@@ -653,19 +683,23 @@ def parse_args() -> argparse.Namespace:
         action="append",
         help="Additional corpus JSONL path. Can be used multiple times.",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if remote_mode and args.question and not args.no_llm and args.ollama_url is None:
+        parser.error("--ollama-url is required for remote generation")
+    args.ollama_url = args.ollama_url or DEFAULT_OLLAMA_URL
+    return args
 
 
-def main() -> None:
-    """Run the local RAG workflow from the command line.
+def main(remote_mode: bool = False) -> None:
+    """Run the local or remote Ollama RAG workflow from the command line.
 
     Args:
-        None. Input comes from CLI arguments parsed by parse_args().
+        remote_mode: Require an explicit URL for remote generation.
 
     Returns:
         None. The function prints the built index status or the generated answer text.
     """
-    args = parse_args()
+    args = parse_args(remote_mode=remote_mode)
     index_dir = Path(args.index_dir)
 
     corpus_paths = DEFAULT_CORPORA.copy()
@@ -702,9 +736,25 @@ def main() -> None:
 
         use_llm = not args.no_llm
         if args.mode == "answer":
-            output = answer_mode(args.question, context, refs, model=args.model, use_llm=use_llm, hits=hits)
+            output = answer_mode(
+                args.question,
+                context,
+                refs,
+                model=args.model,
+                use_llm=use_llm,
+                hits=hits,
+                ollama_url=args.ollama_url,
+            )
         else:
-            output = feasibility_mode(args.question, context, refs, model=args.model, use_llm=use_llm, hits=hits)
+            output = feasibility_mode(
+                args.question,
+                context,
+                refs,
+                model=args.model,
+                use_llm=use_llm,
+                hits=hits,
+                ollama_url=args.ollama_url,
+            )
 
         print(output)
 
