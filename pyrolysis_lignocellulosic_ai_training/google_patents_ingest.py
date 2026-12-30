@@ -4,11 +4,21 @@ import logging
 import math
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
 from bs4 import BeautifulSoup, Tag
+
+if __package__:
+    from .cli_types import positive_int as _package_positive_int
+
+    _positive_int: Callable[[str], int] = _package_positive_int
+else:
+    from cli_types import positive_int as _script_positive_int
+
+    _positive_int = _script_positive_int
 
 DEFAULT_QUERY_URLS = [
     "https://patents.google.com/?q=(pyrolysis)&oq=pyrolysis",
@@ -312,27 +322,6 @@ def fetch_patent_detail(session: requests.Session, patent_code: str, timeout: in
         return None
 
 
-def positive_int(value: str) -> int:
-    """Parse an integer greater than zero for an argparse option.
-
-    Args:
-        value: Command-line value to parse.
-
-    Returns:
-        The parsed positive integer.
-
-    Raises:
-        argparse.ArgumentTypeError: If the value is not a positive integer.
-    """
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be an integer") from exc
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("must be greater than zero")
-    return parsed
-
-
 def non_negative_int(value: str) -> int:
     """Parse a non-negative integer for an argparse option.
 
@@ -394,7 +383,7 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description="Ingest Google Patents prior art into a local corpus.")
     parser.add_argument("--out-dir", default="patents_corpus", help="Output directory")
-    parser.add_argument("--timeout", type=positive_int, default=30, help="Positive HTTP timeout in seconds")
+    parser.add_argument("--timeout", type=_positive_int, default=30, help="Positive HTTP timeout in seconds")
     parser.add_argument("--delay", type=non_negative_float, default=0.2, help="Finite, non-negative delay in seconds")
     parser.add_argument(
         "--max-patents",

@@ -19,11 +19,13 @@ BANDIT_SCAN_PATHS = [
 PYTHON_FILES = [
     "run_local_ci.py",
     "utils/docker_ollama.py",
+    "tests/test_cli_types.py",
     "tests/test_docker_ollama.py",
     "tests/test_interactive_shell.py",
     "tests/test_local_rag.py",
     "tests/test_run_local_ci.py",
     "pyrolysis_lignocellulosic_ai_training/interactive_shell.py",
+    "pyrolysis_lignocellulosic_ai_training/cli_types.py",
     "pyrolysis_lignocellulosic_ai_training/repo_ingest.py",
     "pyrolysis_lignocellulosic_ai_training/local_rag.py",
     "pyrolysis_lignocellulosic_ai_training/google_patents_ingest.py",
