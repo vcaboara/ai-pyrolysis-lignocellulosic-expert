@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,15 @@ import joblib
 import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+if __package__:
+    from .cli_types import positive_int as _package_positive_int
+
+    _positive_int: Callable[[str], int] = _package_positive_int
+else:
+    from cli_types import positive_int as _script_positive_int
+
+    _positive_int = _script_positive_int
 
 LOGGER = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
@@ -602,27 +612,6 @@ def feasibility_mode(
     ]
     out.extend([f"- [{r['ref']}] {r['title']} ({r['url']})" for r in refs])
     return "\n".join(out)
-
-
-def _positive_int(value: str) -> int:
-    """Parse an argparse value that must be a positive integer.
-
-    Args:
-        value: String value provided for a positive-integer CLI option.
-
-    Returns:
-        The parsed positive integer.
-
-    Raises:
-        argparse.ArgumentTypeError: If the value is not a positive integer.
-    """
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be an integer") from exc
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("must be greater than zero")
-    return parsed
 
 
 def parse_args() -> argparse.Namespace:
