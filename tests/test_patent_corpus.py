@@ -39,11 +39,11 @@ class PatentCorpusTests(unittest.TestCase):
                 patent_corpus._read_jsonl_records(path)
 
     def test_merge_records_by_key_replaces_matches_and_retains_unfetched_records(self):
-        existing = [
+        existing: list[dict[str, object]] = [
             {"query_url": "https://example.test/old", "result": "retain"},
             {"query_url": "https://example.test/update", "result": "old"},
         ]
-        incoming = [
+        incoming: list[dict[str, object]] = [
             {"query_url": "https://example.test/update", "result": "new"},
             {"query_url": "https://example.test/new", "result": "added"},
         ]

@@ -21,10 +21,13 @@ PYTHON_FILES = [
     "utils/docker_ollama.py",
     "tests/test_cli_types.py",
     "tests/test_docker_ollama.py",
+    "tests/test_google_patents_ingest.py",
     "tests/test_interactive_shell.py",
     "tests/test_local_rag.py",
+    "tests/test_patent_corpus.py",
     "tests/test_remote_rag.py",
     "tests/test_repo_ingest.py",
+    "tests/test_review_feedback.py",
     "tests/test_run_local_ci.py",
     "pyrolysis_lignocellulosic_ai_training/interactive_shell.py",
     "pyrolysis_lignocellulosic_ai_training/cli_types.py",
@@ -32,6 +35,7 @@ PYTHON_FILES = [
     "pyrolysis_lignocellulosic_ai_training/local_rag.py",
     "pyrolysis_lignocellulosic_ai_training/remote_rag.py",
     "pyrolysis_lignocellulosic_ai_training/google_patents_ingest.py",
+    "pyrolysis_lignocellulosic_ai_training/patent_corpus.py",
     "scripts/privacy_guard.py",
 ]
 
