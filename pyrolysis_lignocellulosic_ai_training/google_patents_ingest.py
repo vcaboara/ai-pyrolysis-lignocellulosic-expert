@@ -1,5 +1,4 @@
 import argparse
-import json
 import logging
 import math
 import re
@@ -12,12 +11,16 @@ import requests
 from bs4 import BeautifulSoup, Tag
 
 if __package__:
+    from . import patent_corpus as _package_patent_corpus
     from .cli_types import positive_int as _package_positive_int
 
+    _patent_corpus = _package_patent_corpus
     _positive_int: Callable[[str], int] = _package_positive_int
 else:
+    import patent_corpus as _script_patent_corpus
     from cli_types import positive_int as _script_positive_int
 
+    _patent_corpus = _script_patent_corpus
     _positive_int = _script_positive_int
 
 DEFAULT_QUERY_URLS = [
@@ -365,7 +368,7 @@ def non_negative_float(value: str) -> float:
 
 
 def main() -> None:
-    """Parse CLI options and write query, patent, chunk, and summary files.
+    """Fetch patent data, propose corpus updates, and write them after confirmation.
 
     Command-line options:
         ``--out-dir`` selects the output directory (default: ``patents_corpus``).
@@ -407,6 +410,9 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    existing_queries = _patent_corpus._read_json_records(out_dir / "patent_queries.json")
+    existing_pages = _patent_corpus._read_json_records(out_dir / "patent_pages.json")
+    existing_chunks = _patent_corpus._read_jsonl_records(out_dir / "patent_chunks.jsonl")
 
     session = requests.Session()
     session.headers.update(
@@ -461,45 +467,54 @@ def main() -> None:
                 }
             )
 
-    (out_dir / "patent_queries.json").write_text(
-        json.dumps(query_results, indent=2, ensure_ascii=False), encoding="utf-8"
+    merged_queries = _patent_corpus._merge_records_by_key(existing_queries, query_results, "query_url")
+    merged_pages = _patent_corpus._merge_records_by_key(existing_pages, patent_pages, "patent_code")
+    merged_chunks = _patent_corpus._merge_patent_chunks(existing_chunks, chunks)
+
+    existing_pages_by_code = {
+        record["patent_code"]: record for record in existing_pages if isinstance(record.get("patent_code"), str)
+    }
+    existing_codes = set(existing_pages_by_code)
+    existing_codes.update(
+        record["patent_code"] for record in existing_chunks if isinstance(record.get("patent_code"), str)
     )
-    (out_dir / "patent_pages.json").write_text(json.dumps(patent_pages, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    with (out_dir / "patent_chunks.jsonl").open("w", encoding="utf-8") as f:
-        for row in chunks:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-    summary = [
-        "# Patent Prior-Art Corpus Summary",
-        "",
-        f"- Query pages ingested: {len(query_results)}",
-        f"- Unique patent codes identified: {len(dedup_codes)}",
-        f"- Patent detail pages captured: {len(patent_pages)}",
-        f"- Patent detail pages failed: {detail_failures}",
-        f"- Chunks generated: {len(chunks)}",
-        "",
-        "## Query sources",
+    added_codes = [
+        record["patent_code"]
+        for record in patent_pages
+        if isinstance(record.get("patent_code"), str) and record["patent_code"] not in existing_codes
     ]
-    if query_results:
-        for q in query_urls:
-            summary.append(f"- {q}")
-    else:
-        summary.append("- Manual patent code mode")
-    summary.append("")
-    summary.append("## Sample patent codes")
-    for code in dedup_codes[:30]:
-        summary.append(f"- {code}")
+    updated_codes = [
+        record["patent_code"]
+        for record in patent_pages
+        if isinstance(record.get("patent_code"), str)
+        and record["patent_code"] in existing_pages_by_code
+        and existing_pages_by_code[record["patent_code"]] != record
+    ]
+    existing_queries_by_url = {
+        record["query_url"]: record for record in existing_queries if isinstance(record.get("query_url"), str)
+    }
+    changed_queries = [
+        record["query_url"]
+        for record in query_results
+        if isinstance(record.get("query_url"), str) and existing_queries_by_url.get(record["query_url"]) != record
+    ]
+    outputs = {
+        "patent_queries.json": _patent_corpus._json_content(merged_queries),
+        "patent_pages.json": _patent_corpus._json_content(merged_pages),
+        "patent_chunks.jsonl": _patent_corpus._jsonl_content(merged_chunks),
+        "README.md": _patent_corpus._readme_content(merged_queries, merged_pages, merged_chunks, detail_failures),
+    }
+    if not _patent_corpus._write_corpus_update(out_dir, outputs, added_codes, updated_codes, changed_queries):
+        return
 
-    (out_dir / "README.md").write_text("\n".join(summary), encoding="utf-8")
     LOGGER.info(
         "Ingestion complete: query pages=%d, unique patent codes=%d, details fetched=%d, "
-        "details failed=%d, chunks=%d, output=%s",
+        "details failed=%d, total chunks=%d, output=%s",
         len(query_results),
         len(dedup_codes),
         len(patent_pages),
         detail_failures,
-        len(chunks),
+        len(merged_chunks),
         out_dir.resolve(),
     )
     print(f"Done. Saved prior-art corpus to {out_dir.resolve()}")

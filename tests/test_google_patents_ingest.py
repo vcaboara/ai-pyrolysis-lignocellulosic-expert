@@ -12,6 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from pyrolysis_lignocellulosic_ai_training import google_patents_ingest as ingest
+from pyrolysis_lignocellulosic_ai_training import patent_corpus
 
 
 def response(text: str, status_code: int = 200, content_type: str = "text/html") -> mock.Mock:
@@ -231,6 +232,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
                 mock.patch.object(sys, "argv", args),
                 mock.patch.object(ingest.requests, "Session", return_value=session),
                 mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", return_value="y"),
                 redirect_stdout(io.StringIO()),
             ):
                 ingest.main()
@@ -283,6 +285,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
                 mock.patch.object(sys, "argv", args),
                 mock.patch.object(ingest.requests, "Session", return_value=session),
                 mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", return_value="y"),
                 redirect_stdout(io.StringIO()),
             ):
                 ingest.main()
@@ -313,6 +316,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
                 mock.patch.object(sys, "argv", args),
                 mock.patch.object(ingest.requests, "Session", return_value=session),
                 mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", return_value="y"),
                 redirect_stdout(io.StringIO()),
                 self.assertLogs(ingest.__name__, level="WARNING") as captured,
             ):
@@ -322,6 +326,151 @@ class GooglePatentsIngestTests(unittest.TestCase):
 
         self.assertIn("HTTP 404", captured.output[0])
         self.assertIn("- Patent detail pages failed: 1", summary)
+
+    def test_main_upserts_fetched_patents_and_archives_previous_outputs(self):
+        existing_pages = [
+            {
+                "patent_code": "US1111111B2",
+                "url": "https://patents.google.com/patent/US1111111B2/en",
+                "title": "Old title",
+                "text": "Old text",
+            },
+            {
+                "patent_code": "US2222222B2",
+                "url": "https://patents.google.com/patent/US2222222B2/en",
+                "title": "Preserved title",
+                "text": "Preserved text",
+            },
+        ]
+        existing_queries = [{"query_url": "https://patents.google.com/?q=old", "top_patent_codes": []}]
+        existing_chunks = [
+            {
+                "id": "pat_00001",
+                "patent_code": "US1111111B2",
+                "url": existing_pages[0]["url"],
+                "title": "Old title",
+                "chunk_index": 1,
+                "text": "Old chunk",
+            },
+            {
+                "id": "pat_00002",
+                "patent_code": "US2222222B2",
+                "url": existing_pages[1]["url"],
+                "title": "Preserved title",
+                "chunk_index": 1,
+                "text": "Preserved chunk",
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_dir = Path(temp_dir)
+            (output_dir / "patent_pages.json").write_text(json.dumps(existing_pages), encoding="utf-8")
+            (output_dir / "patent_queries.json").write_text(json.dumps(existing_queries), encoding="utf-8")
+            (output_dir / "patent_chunks.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in existing_chunks),
+                encoding="utf-8",
+            )
+            (output_dir / "README.md").write_text("Previous summary\n", encoding="utf-8")
+            old_pages_content = (output_dir / "patent_pages.json").read_text(encoding="utf-8")
+            session = mock.Mock()
+            session.headers = {}
+            session.get.side_effect = [
+                response(patent_html("Updated patent details " * 20)),
+                response(patent_html("New patent details " * 20)),
+            ]
+            args = [
+                "google_patents_ingest.py",
+                "--out-dir",
+                temp_dir,
+                "--patent-code",
+                "US1111111B2",
+                "--patent-code",
+                "US3333333B2",
+                "--delay",
+                "0",
+            ]
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(ingest.requests, "Session", return_value=session),
+                mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", return_value="y"),
+                redirect_stdout(io.StringIO()),
+            ):
+                ingest.main()
+
+            pages = json.loads((output_dir / "patent_pages.json").read_text(encoding="utf-8"))
+            queries = json.loads((output_dir / "patent_queries.json").read_text(encoding="utf-8"))
+            chunks = [
+                json.loads(line)
+                for line in (output_dir / "patent_chunks.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            history_dir = output_dir / patent_corpus.CORPUS_HISTORY_DIR
+            archives = [path for path in history_dir.iterdir() if path.is_dir() and path.name != "proposals"]
+            archived_pages_content = (archives[0] / "patent_pages.json").read_text(encoding="utf-8")
+            archive_has_diff = (archives[0] / "changes.diff").is_file()
+            archive_has_manifest = (archives[0] / "manifest.json").is_file()
+
+        self.assertEqual([page["patent_code"] for page in pages], ["US1111111B2", "US2222222B2", "US3333333B2"])
+        self.assertEqual(pages[0]["title"], "Example patent")
+        self.assertEqual(queries, existing_queries)
+        self.assertEqual(
+            [chunk["patent_code"] for chunk in chunks],
+            [
+                "US1111111B2",
+                "US2222222B2",
+                "US3333333B2",
+            ],
+        )
+        self.assertEqual([chunk["id"] for chunk in chunks], ["pat_00001", "pat_00002", "pat_00003"])
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(archived_pages_content, old_pages_content)
+        self.assertTrue(archive_has_diff)
+        self.assertTrue(archive_has_manifest)
+
+    def test_main_skips_confirmation_when_the_corpus_is_unchanged(self):
+        session = mock.Mock()
+        session.headers = {}
+        session.get.return_value = response(patent_html("Stable patent details " * 20))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            args = [
+                "google_patents_ingest.py",
+                "--out-dir",
+                temp_dir,
+                "--patent-code",
+                "US1234567B2",
+                "--delay",
+                "0",
+            ]
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(ingest.requests, "Session", return_value=session),
+                mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", return_value="y"),
+                redirect_stdout(io.StringIO()),
+            ):
+                ingest.main()
+            contents = {path.name: path.read_bytes() for path in Path(temp_dir).iterdir() if path.is_file()}
+            history_dirs_before = list((Path(temp_dir) / patent_corpus.CORPUS_HISTORY_DIR).iterdir())
+
+            confirmation = mock.Mock()
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(ingest.requests, "Session", return_value=session),
+                mock.patch.object(ingest.time, "sleep"),
+                mock.patch("builtins.input", confirmation),
+                redirect_stdout(io.StringIO()),
+            ):
+                ingest.main()
+
+            self.assertEqual(
+                {path.name: path.read_bytes() for path in Path(temp_dir).iterdir() if path.is_file()},
+                contents,
+            )
+            self.assertEqual(
+                list((Path(temp_dir) / patent_corpus.CORPUS_HISTORY_DIR).iterdir()),
+                history_dirs_before,
+            )
+            confirmation.assert_not_called()
 
 
 if __name__ == "__main__":

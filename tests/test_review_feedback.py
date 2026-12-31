@@ -15,6 +15,8 @@ class ReviewFeedbackTests(unittest.TestCase):
     def test_dedupe_signature_is_bounded_and_stable(self) -> None:
         big_text = "word " * 5000
         sig = _dedupe_signature("patent", "https://example.com/patent", "Example title", big_text)
+        self.assertLess(len(sig), 512)
+        self.assertTrue(sig.startswith("patent|https://example.com/patent|example title|"))
         equivalent_sig = _dedupe_signature(
             "patent", " https://example.com/patent ", " EXAMPLE   TITLE ", " WORD  " * 5000
         )
