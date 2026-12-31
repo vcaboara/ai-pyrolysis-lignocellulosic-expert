@@ -18,6 +18,9 @@ vortex_installer/
 # Generated repository corpus artifacts
 **/repo_corpus/
 
+# Local patent corpus update history
+**/.patent-corpus-history/
+
 # Generated local test artifacts
 help.txt
 

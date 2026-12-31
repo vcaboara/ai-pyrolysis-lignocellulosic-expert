@@ -42,6 +42,28 @@ This creates `.rag_index/` with:
 - `matrix.joblib`
 - `records.json`
 
+## Refresh Patent Prior Art
+
+Run a default or custom Google Patents search from this directory:
+
+```powershell
+py .\google_patents_ingest.py --query-url "https://patents.google.com/?q=(lignocellulosic+pyrolysis)"
+```
+
+The importer upserts fetched patents by patent code, retaining patents not
+returned by the current search. If the generated corpus differs, it writes a
+review diff under `.patent-corpus-history\proposals\` and asks before applying
+the update. Confirmed updates archive the previous output files and diff in a
+timestamped `.patent-corpus-history\` directory; declining leaves the corpus
+unchanged. Runs with no changes do not prompt or write corpus files. This
+history directory is local-only and ignored by Git.
+
+Rebuild the retrieval index after confirming a corpus update:
+
+```powershell
+py .\local_rag.py --build-index
+```
+
 ## Use Ollama on a desktop
 
 `remote_rag.py` keeps the corpus, index, and retrieval on the laptop, and sends
