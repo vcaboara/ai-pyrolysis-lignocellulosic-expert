@@ -1,6 +1,16 @@
 import argparse
 import json
+from collections.abc import Callable
 from pathlib import Path
+
+if __package__:
+    from .cli_types import positive_int as _package_positive_int
+
+    _positive_int: Callable[[str], int] = _package_positive_int
+else:
+    from cli_types import positive_int as _script_positive_int
+
+    _positive_int = _script_positive_int
 
 TEXT_EXTENSIONS = {
     ".py",
@@ -65,11 +75,20 @@ def iter_files(root: Path, include_hidden: bool, max_file_kb: int):
         yield path
 
 
+def _validate_chunk_options(chunk_chars: int, overlap_chars: int) -> None:
+    if chunk_chars <= 0:
+        raise ValueError("chunk_chars must be positive")
+    if overlap_chars < 0 or overlap_chars >= chunk_chars:
+        raise ValueError("overlap_chars must be non-negative and less than chunk_chars")
+
+
 def chunk_text(text: str, chunk_chars: int, overlap_chars: int) -> list[str]:
+    _validate_chunk_options(chunk_chars, overlap_chars)
+
     clean = text.replace("\r\n", "\n")
     chunks: list[str] = []
     start = 0
-    step = max(1, chunk_chars - overlap_chars)
+    step = chunk_chars - overlap_chars
     while start < len(clean):
         end = min(len(clean), start + chunk_chars)
         piece = clean[start:end].strip()
@@ -81,7 +100,7 @@ def chunk_text(text: str, chunk_chars: int, overlap_chars: int) -> list[str]:
     return chunks
 
 
-def to_record(file_path: Path, rel_path: str, chunk_idx: int, text: str) -> dict:
+def to_record(rel_path: str, chunk_idx: int, text: str) -> dict[str, str]:
     return {
         "id": f"repo:{rel_path}:{chunk_idx}",
         "title": f"repo::{rel_path}",
@@ -99,6 +118,14 @@ def build_repo_corpus(
     max_file_kb: int,
     include_hidden: bool,
 ) -> tuple[int, int]:
+    if not repo_root.exists():
+        raise FileNotFoundError(f"Repository root does not exist: {repo_root}")
+    if not repo_root.is_dir():
+        raise NotADirectoryError(f"Repository root is not a directory: {repo_root}")
+    _validate_chunk_options(chunk_chars, overlap_chars)
+    if max_file_kb <= 0:
+        raise ValueError("max_file_kb must be positive")
+
     output_jsonl.parent.mkdir(parents=True, exist_ok=True)
 
     file_count = 0
@@ -117,7 +144,7 @@ def build_repo_corpus(
 
             file_count += 1
             for i, ch in enumerate(file_chunks, start=1):
-                rec = to_record(file_path, rel_path, i, ch)
+                rec = to_record(rel_path, i, ch)
                 out.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 chunk_count += 1
 
@@ -132,11 +159,28 @@ def parse_args() -> argparse.Namespace:
         default="pyrolysis_lignocellulosic_ai_training/repo_corpus/repo_chunks.jsonl",
         help="Output JSONL file",
     )
-    parser.add_argument("--chunk-chars", type=int, default=1600, help="Chunk size in characters")
-    parser.add_argument("--overlap-chars", type=int, default=250, help="Chunk overlap in characters")
-    parser.add_argument("--max-file-kb", type=int, default=256, help="Skip files larger than this size")
+    parser.add_argument("--chunk-chars", type=_positive_int, default=1600, help="Positive chunk size in characters")
+    parser.add_argument(
+        "--overlap-chars",
+        type=int,
+        default=250,
+        help="Non-negative overlap smaller than the chunk size",
+    )
+    parser.add_argument(
+        "--max-file-kb",
+        type=_positive_int,
+        default=256,
+        help="Positive limit; skip larger files",
+    )
     parser.add_argument("--include-hidden", action="store_true", help="Include hidden files and directories")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not Path(args.repo_root).is_dir():
+        parser.error(f"--repo-root must be an existing directory: {args.repo_root}")
+    try:
+        _validate_chunk_options(args.chunk_chars, args.overlap_chars)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
 
 def main() -> None:

@@ -24,6 +24,7 @@ PYTHON_FILES = [
     "tests/test_interactive_shell.py",
     "tests/test_local_rag.py",
     "tests/test_remote_rag.py",
+    "tests/test_repo_ingest.py",
     "tests/test_run_local_ci.py",
     "pyrolysis_lignocellulosic_ai_training/interactive_shell.py",
     "pyrolysis_lignocellulosic_ai_training/cli_types.py",
