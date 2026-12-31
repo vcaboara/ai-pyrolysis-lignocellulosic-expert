@@ -113,6 +113,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
             session.get.call_args_list[1].args,
             (result["download_url"],),
         )
+        self.assertEqual(session.get.call_args_list[1].kwargs, {"timeout": 9})
 
     def test_fetch_query_page_logs_csv_request_failure_and_keeps_page_data(self):
         query_url = "https://patents.google.com/?q=pyrolysis"
@@ -248,8 +249,13 @@ class GooglePatentsIngestTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         self.assertGreaterEqual(len(chunks), 2)
         self.assertEqual(chunks[0]["id"], "pat_00001")
+        self.assertEqual(chunks[0]["patent_code"], "US1234567B2")
+        self.assertEqual(chunks[0]["url"], "https://patents.google.com/patent/US1234567B2/en")
+        self.assertEqual(chunks[0]["title"], "Example patent")
         self.assertEqual(chunks[0]["chunk_index"], 1)
         self.assertEqual(chunks[1]["chunk_index"], 2)
+        self.assertTrue(chunks[0]["text"])
+        self.assertLessEqual(len(chunks[0]["text"]), 2200)
         self.assertIn("- Unique patent codes identified: 1", summary)
         self.assertIn("- Chunks generated:", summary)
 

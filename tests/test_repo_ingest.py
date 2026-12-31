@@ -86,6 +86,52 @@ class RepoIngestTests(unittest.TestCase):
         self.assertEqual((file_count, chunk_count), (1, 3))
         self.assertEqual([record["path"] for record in records], ["notes.md"] * 3)
         self.assertEqual([record["id"] for record in records], [f"repo:notes.md:{i}" for i in range(1, 4)])
+        self.assertEqual([record["title"] for record in records], ["repo::notes.md"] * 3)
+        self.assertEqual([record["url"] for record in records], ["repo://notes.md"] * 3)
+        self.assertEqual([record["text"] for record in records], ["0123456789", "789abcdefg", "efghij"])
+
+    def test_build_repo_corpus_filters_paths_relative_to_repo_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            repo_root = root / "build" / "repo"
+            (repo_root / ".hidden").mkdir(parents=True)
+            (repo_root / "node_modules").mkdir()
+            (repo_root / "notes.md").write_text("visible", encoding="utf-8")
+            (repo_root / ".secret.md").write_text("hidden file", encoding="utf-8")
+            (repo_root / ".hidden" / "notes.md").write_text("hidden directory", encoding="utf-8")
+            (repo_root / "node_modules" / "notes.md").write_text("dependency", encoding="utf-8")
+            (repo_root / "image.png").write_bytes(b"not text")
+            (repo_root / "large.md").write_text("x" * 1025, encoding="utf-8")
+
+            visible_output = root / "visible.jsonl"
+            visible_counts = repo_ingest.build_repo_corpus(
+                repo_root=repo_root,
+                output_jsonl=visible_output,
+                chunk_chars=100,
+                overlap_chars=0,
+                max_file_kb=1,
+                include_hidden=False,
+            )
+
+            hidden_output = root / "hidden.jsonl"
+            hidden_counts = repo_ingest.build_repo_corpus(
+                repo_root=repo_root,
+                output_jsonl=hidden_output,
+                chunk_chars=100,
+                overlap_chars=0,
+                max_file_kb=1,
+                include_hidden=True,
+            )
+            visible_records = [json.loads(line) for line in visible_output.read_text(encoding="utf-8").splitlines()]
+            hidden_records = [json.loads(line) for line in hidden_output.read_text(encoding="utf-8").splitlines()]
+
+        self.assertEqual(visible_counts, (1, 1))
+        self.assertEqual([record["path"] for record in visible_records], ["notes.md"])
+        self.assertEqual(hidden_counts, (3, 3))
+        self.assertEqual(
+            {record["path"] for record in hidden_records},
+            {"notes.md", ".secret.md", ".hidden/notes.md"},
+        )
 
     def test_build_repo_corpus_rejects_invalid_options_before_opening_output(self):
         with tempfile.TemporaryDirectory() as tmpdir:

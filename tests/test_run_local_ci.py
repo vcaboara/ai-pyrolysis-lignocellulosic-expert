@@ -15,6 +15,11 @@ RUN_LOCAL_CI_SPEC.loader.exec_module(run_local_ci)
 
 
 class RunLocalCiReportTests(unittest.TestCase):
+    def test_quality_checks_include_every_test_module(self):
+        test_paths = {path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").glob("test_*.py")}
+
+        self.assertTrue(test_paths.issubset(set(run_local_ci.PYTHON_FILES)))
+
     def test_run_step_captures_command_output(self):
         results: list[dict[str, object]] = []
         completed = run_local_ci.subprocess.CompletedProcess(args=["check"], returncode=1, stdout="failure detail\n")
