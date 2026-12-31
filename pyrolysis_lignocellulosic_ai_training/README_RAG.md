@@ -9,6 +9,7 @@ This pipeline provides:
 ## Files
 
 - `local_rag.py` - CLI for indexing and querying.
+- `remote_rag.py` - CLI for local retrieval with Ollama generation on a desktop.
 - `interactive_shell.py` - Interactive chat shell over local RAG.
 - `repo_ingest.py` - Build repository corpus JSONL for code/doc retrieval.
 - `patents_corpus/patent_chunks.jsonl`
@@ -40,6 +41,26 @@ This creates `.rag_index/` with:
 - `vectorizer.joblib`
 - `matrix.joblib`
 - `records.json`
+
+## Use Ollama on a desktop
+
+`remote_rag.py` keeps the corpus, index, and retrieval on the laptop, and sends
+the retrieved prompt context to Ollama on the desktop. Configure desktop Ollama
+to accept connections on your LAN. On a Windows desktop, set the user
+environment variable `OLLAMA_HOST` to `0.0.0.0:11434` and restart Ollama.
+Because this listens beyond localhost, configure Windows Firewall to allow
+inbound TCP port `11434` only on your private network, ideally limited to the
+laptop's LAN IP. Do not expose or port-forward this port to the public internet.
+
+From this directory on the laptop, replace the example address with the
+desktop's private LAN IP:
+
+```powershell
+py .\remote_rag.py --ollama-url http://192.168.1.50:11434 --question "What process controls are critical for pyrolysis gas handling?" --mode answer
+```
+
+The model named with `--model` must be available on the desktop's Ollama
+instance. Use `local_rag.py` as before for local Ollama.
 
 ## Ask a Question (Answer Mode)
 

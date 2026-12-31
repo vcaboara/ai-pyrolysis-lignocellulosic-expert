@@ -328,6 +328,20 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertEqual(result, "Local answer")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "test-model")
+        self.assertEqual(post.call_args.args[0], "http://localhost:11434/api/generate")
+
+    def test_call_ollama_uses_configured_remote_server(self):
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"response": "Desktop answer"}
+
+        with mock.patch(
+            "pyrolysis_lignocellulosic_ai_training.local_rag.requests.post",
+            return_value=response,
+        ) as post:
+            result = call_ollama("prompt", "test-model", base_url="http://desktop:11434/")
+
+        self.assertEqual(result, "Desktop answer")
+        self.assertEqual(post.call_args.args[0], "http://desktop:11434/api/generate")
 
     def test_call_ollama_logs_http_error_and_uses_long_inference_timeout(self):
         response = mock.Mock(
@@ -375,6 +389,61 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("greater than zero", stderr.getvalue())
+
+    def test_parse_args_rejects_invalid_ollama_url(self):
+        stderr = io.StringIO()
+        with (
+            mock.patch("sys.argv", ["local_rag.py", "--ollama-url", "ftp://desktop:11434"]),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            rag.parse_args()
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("must be an HTTP(S) base URL", stderr.getvalue())
+
+    def test_main_passes_ollama_url_to_remote_generation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            corpus_path = root / "repo_chunks.jsonl"
+            corpus_path.write_text(
+                json.dumps(
+                    {
+                        "id": "repo-1",
+                        "url": "repo://notes",
+                        "title": "Pyrolysis notes",
+                        "text": "Lignocellulosic biomass pyrolysis produces biochar.",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            index_dir = root / "index"
+            ollama_url = "http://desktop:11434"
+            stdout = io.StringIO()
+            with (
+                mock.patch(
+                    "sys.argv",
+                    [
+                        "local_rag.py",
+                        "--index-dir",
+                        str(index_dir),
+                        "--corpus",
+                        str(corpus_path),
+                        "--question",
+                        "biomass pyrolysis",
+                        "--ollama-url",
+                        f"{ollama_url}/",
+                    ],
+                ),
+                mock.patch.object(rag, "DEFAULT_CORPORA", []),
+                mock.patch.object(rag, "call_ollama", return_value="Desktop answer") as call,
+                redirect_stdout(stdout),
+            ):
+                rag.main()
+
+        self.assertIn("Desktop answer", stdout.getvalue())
+        self.assertEqual(call.call_args.kwargs["base_url"], ollama_url)
 
     def test_main_rebuilds_incomplete_index_before_querying(self):
         with tempfile.TemporaryDirectory() as tmpdir:
