@@ -201,7 +201,10 @@ def main() -> None:
     while True:
         try:
             line = input("rag> ").strip()
-        except EOFError, KeyboardInterrupt:
+        except EOFError:
+            print("\nExiting.")
+            break
+        except KeyboardInterrupt:
             print("\nExiting.")
             break
 

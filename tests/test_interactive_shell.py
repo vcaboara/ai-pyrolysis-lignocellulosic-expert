@@ -242,3 +242,17 @@ class InteractiveShellTests(unittest.TestCase):
         self.assertIn("repo corpus updated:", result)
         self.assertIn("## Facts", result)
         self.assertIn("Exiting.", result)
+
+    def test_main_exits_on_end_of_input_or_keyboard_interrupt(self):
+        for input_exception in (EOFError, KeyboardInterrupt):
+            with self.subTest(input_exception=input_exception):
+                output = io.StringIO()
+                with (
+                    mock.patch("sys.argv", ["interactive_shell.py", "--no-llm"]),
+                    mock.patch.object(shell, "ensure_index"),
+                    mock.patch("builtins.input", side_effect=input_exception),
+                    redirect_stdout(output),
+                ):
+                    shell.main()
+
+                self.assertIn("Exiting.", output.getvalue())

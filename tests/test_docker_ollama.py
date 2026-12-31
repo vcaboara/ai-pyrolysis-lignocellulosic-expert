@@ -66,6 +66,23 @@ class DockerOllamaHelpTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         pull_mock.assert_called_once_with(["llama3.1:8b"])
 
+    def test_action_pull_checks_container_and_runs_ollama(self):
+        with (
+            mock.patch.object(docker_ollama, "ensure_container_running") as ensure_running,
+            mock.patch.object(docker_ollama, "cmd_ollama", return_value=0) as cmd_ollama,
+        ):
+            rc = docker_ollama.action_pull(["llama3.1:8b"])
+
+        self.assertEqual(rc, 0)
+        ensure_running.assert_called_once_with()
+        cmd_ollama.assert_called_once_with(["pull", "llama3.1:8b"])
+
+    def test_ensure_container_running_rejects_empty_docker_status(self):
+        completed = subprocess.CompletedProcess(args=["docker"], returncode=0, stdout="")
+        with mock.patch.object(docker_ollama, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "Ollama container is not running"):
+                docker_ollama.ensure_container_running()
+
 
 if __name__ == "__main__":
     unittest.main()
