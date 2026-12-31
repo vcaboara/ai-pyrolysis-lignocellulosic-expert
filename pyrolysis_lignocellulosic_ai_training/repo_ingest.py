@@ -54,11 +54,12 @@ def iter_files(root: Path, include_hidden: bool, max_file_kb: int):
         if not path.is_file():
             continue
 
-        parts = set(path.parts)
+        relative_parts = path.relative_to(root).parts
+        parts = set(relative_parts)
         if any(d in parts for d in SKIP_DIRS):
             continue
 
-        if not include_hidden and any(part.startswith(".") for part in path.parts if part not in {".", ".."}):
+        if not include_hidden and any(part.startswith(".") for part in relative_parts if part not in {".", ".."}):
             continue
 
         if path.suffix.lower() not in TEXT_EXTENSIONS:

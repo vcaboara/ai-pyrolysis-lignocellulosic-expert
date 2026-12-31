@@ -57,6 +57,15 @@ class LocalRagHelperTests(unittest.TestCase):
                 json.dumps(
                     {"id": "p1", "url": "https://patent.example/1", "title": "Patent", "text": "Biomass pyrolysis"}
                 )
+                + "\n"
+                + json.dumps(
+                    {
+                        "id": "p1-duplicate",
+                        "url": "https://patent.example/1",
+                        "title": "Patent",
+                        "text": "Biomass pyrolysis",
+                    }
+                )
                 + "\n",
                 encoding="utf-8",
             )
@@ -77,6 +86,7 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertEqual(len(records), 3)
         self.assertEqual([r.source_type for r in records], ["patent", "repo", "external"])
+        self.assertEqual([r.chunk_id for r in records], ["p1", "r1", "e1"])
 
     def test_build_and_load_index_roundtrip(self):
         records = [
@@ -120,9 +130,10 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertTrue(all(item[1].source_type == "patent" for item in hits))
         self.assertEqual(len({item[1].source_url for item in hits}), len(hits))
-        self.assertLessEqual(len(hits), 2)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual({item[1].source_url for item in hits}, {"https://a"})
 
-    def test_retrieve_dedupe_still_holds_during_fallback_fill(self):
+    def test_retrieve_returns_top_k_unique_sources_when_available(self):
         records = [
             ChunkRecord("1", "patent", "https://a", "Alpha", "Pyrolysis process detail."),
             ChunkRecord("2", "patent", "https://a", "Duplicate alpha", "Same source URL."),
@@ -147,8 +158,8 @@ class LocalRagHelperTests(unittest.TestCase):
                 source_filter="patent",
             )
 
-        self.assertEqual(len({item[1].source_url for item in hits}), len(hits))
-        self.assertLessEqual(len(hits), 4)
+        self.assertEqual(len(hits), 4)
+        self.assertEqual(len({item[1].source_url for item in hits}), 4)
 
     def test_retrieve_dedupe_collapses_to_single_hit_when_same_url_repeats(self):
         records = [
@@ -202,6 +213,46 @@ class LocalRagHelperTests(unittest.TestCase):
 
         self.assertEqual(len(hits), 4)
         self.assertTrue(all(record.source_type == "repo" for _, record in hits))
+
+    def test_feasibility_retrieval_includes_patents_when_unfiltered(self):
+        records = [
+            ChunkRecord(
+                f"r{i}",
+                "repo",
+                f"repo://{i}",
+                "Biomass pyrolysis",
+                f"Biomass pyrolysis process design detail {i}.",
+            )
+            for i in range(4)
+        ] + [
+            ChunkRecord(
+                f"p{i}",
+                "patent",
+                f"patent://{i}",
+                "Optical sensor",
+                f"Optical sensor instrumentation claim {i}.",
+            )
+            for i in range(2)
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index_dir = Path(tmpdir) / "index"
+            build_index(records, index_dir)
+            vectorizer, matrix, _ = load_index(index_dir)
+            hits = retrieve(
+                query="biomass pyrolysis process",
+                vectorizer=vectorizer,
+                matrix=matrix,
+                records=records,
+                top_k=4,
+                external_boost=0.0,
+                dedupe_sources=True,
+                mode="feasibility",
+                source_filter="all",
+            )
+
+        self.assertEqual(len(hits), 4)
+        self.assertGreaterEqual(sum(record.source_type == "patent" for _, record in hits), 2)
 
     def test_retrieve_rejects_non_positive_top_k_and_ignores_blank_queries(self):
         records = [ChunkRecord("1", "repo", "repo://1", "Pyrolysis", "Biomass conversion notes.")]
