@@ -12,6 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from pyrolysis_lignocellulosic_ai_training import google_patents_ingest as ingest
+from pyrolysis_lignocellulosic_ai_training import patent_corpus
 
 
 def response(text: str, status_code: int = 200, content_type: str = "text/html") -> mock.Mock:
@@ -77,47 +78,6 @@ class GooglePatentsIngestTests(unittest.TestCase):
         self.assertEqual(
             ingest.extract_patent_codes(text),
             ["US1234567B2", "WO2020123456A1"],
-        )
-
-    def test_merge_patent_chunks_updates_by_patent_and_preserves_unique_ids(self):
-        existing = [
-            {
-                "id": "pat_00001",
-                "patent_code": "US1111111B2",
-                "chunk_index": 1,
-                "text": "Old text",
-            },
-            {
-                "id": "pat_00002",
-                "patent_code": "US2222222B2",
-                "chunk_index": 1,
-                "text": "Keep this patent",
-            },
-        ]
-        incoming = [
-            {
-                "id": "pat_00001",
-                "patent_code": "US1111111B2",
-                "chunk_index": 1,
-                "text": "Updated text",
-            },
-            {
-                "id": "pat_00002",
-                "patent_code": "US3333333B2",
-                "chunk_index": 1,
-                "text": "New patent",
-            },
-        ]
-
-        merged = ingest._merge_patent_chunks(existing, incoming)
-
-        self.assertEqual(
-            [(row["patent_code"], row["id"], row["text"]) for row in merged],
-            [
-                ("US1111111B2", "pat_00001", "Updated text"),
-                ("US2222222B2", "pat_00002", "Keep this patent"),
-                ("US3333333B2", "pat_00003", "New patent"),
-            ],
         )
 
     def test_query_to_download_url_encodes_the_query_string(self):
@@ -438,7 +398,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
                 json.loads(line)
                 for line in (output_dir / "patent_chunks.jsonl").read_text(encoding="utf-8").splitlines()
             ]
-            history_dir = output_dir / ingest.CORPUS_HISTORY_DIR
+            history_dir = output_dir / patent_corpus.CORPUS_HISTORY_DIR
             archives = [path for path in history_dir.iterdir() if path.is_dir() and path.name != "proposals"]
             archived_pages_content = (archives[0] / "patent_pages.json").read_text(encoding="utf-8")
             archive_has_diff = (archives[0] / "changes.diff").is_file()
@@ -484,7 +444,7 @@ class GooglePatentsIngestTests(unittest.TestCase):
             ):
                 ingest.main()
             contents = {path.name: path.read_bytes() for path in Path(temp_dir).iterdir() if path.is_file()}
-            history_dirs_before = list((Path(temp_dir) / ingest.CORPUS_HISTORY_DIR).iterdir())
+            history_dirs_before = list((Path(temp_dir) / patent_corpus.CORPUS_HISTORY_DIR).iterdir())
 
             confirmation = mock.Mock()
             with (
@@ -501,35 +461,10 @@ class GooglePatentsIngestTests(unittest.TestCase):
                 contents,
             )
             self.assertEqual(
-                list((Path(temp_dir) / ingest.CORPUS_HISTORY_DIR).iterdir()),
+                list((Path(temp_dir) / patent_corpus.CORPUS_HISTORY_DIR).iterdir()),
                 history_dirs_before,
             )
             confirmation.assert_not_called()
-
-    def test_write_corpus_update_decline_preserves_files(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            output_dir = Path(temp_dir)
-            existing = output_dir / "patent_chunks.jsonl"
-            existing.write_text("old corpus\n", encoding="utf-8")
-            with mock.patch("builtins.input", return_value="n"), redirect_stdout(io.StringIO()):
-                applied = ingest._write_corpus_update(
-                    output_dir,
-                    {"patent_chunks.jsonl": "new corpus\n"},
-                    ["US1234567B2"],
-                    [],
-                    [],
-                )
-
-            self.assertFalse(applied)
-            self.assertEqual(existing.read_text(encoding="utf-8"), "old corpus\n")
-            self.assertEqual(
-                len(list((output_dir / ingest.CORPUS_HISTORY_DIR / "proposals").glob("*.diff"))),
-                1,
-            )
-            self.assertEqual(
-                [path for path in (output_dir / ingest.CORPUS_HISTORY_DIR).iterdir() if path.is_dir()],
-                [output_dir / ingest.CORPUS_HISTORY_DIR / "proposals"],
-            )
 
 
 if __name__ == "__main__":
